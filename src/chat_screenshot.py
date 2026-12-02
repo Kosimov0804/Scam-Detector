@@ -11,8 +11,10 @@ Input : OCR result from the sandbox VM  {"width", "height", "lines": [{text, box
             quoted replies (they have their own tinted box) and text inside photos.
 3. NAMES    in groups the sender's name is the first line of a bubble, written in
             a COLOURED font (message text is white/black) -> stored as the sender.
-4. SIDES    bubbles on both sides -> position (right = you); one-column layouts
-            (Telegram Desktop) -> the tinted bubble colour (blue/green) is yours.
+4. SIDES    read-receipt ticks (✓/✓✓ right of the time) appear ONLY on your own messages
+            -> strongest signal. Otherwise: bubbles on both sides -> position (right = you);
+            one-column layouts -> the tinted bubble colour (blue/green) is yours.
+            Saved Messages = all yours. YOUR messages are never scored as scam.
 5. ANALYSIS (analyze_chat) — private chats: conversation patterns (wrong-number
             opener, fake identity...) + our text model; GROUPS: every message is
             scored on its own (a group is many people, merging them is wrong), and
@@ -21,6 +23,8 @@ Input : OCR result from the sandbox VM  {"width", "height", "lines": [{text, box
 import re
 
 TIME_RE = re.compile(r"^\s*(?:edited\s+|изменено\s+|tahrirlangan\s+)?(?:[\d.,]+[KkMm]?\s*)?\d{1,2}[:.]\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?\s*$")
+PURE_TIME_RE = re.compile(r"^\s*\d{1,2}[:.]\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?\s*$")
+LOOKALIKE = str.maketrans("АВСЕНКМОРТХаеорсухМ", "ABCEHKMOPTXaeopcyxM")   # Cyrillic letters OCR returns for Latin ones
 TRAIL_TIME_RE = re.compile(r"\s+(?:edited\s+)?(?:\d+\s+)?\d{1,2}[:.]\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?\s*$")
 MONTHS = ("january|february|march|april|may|june|july|august|september|october|november|december|"
           "yanvar|fevral|mart|aprel|iyun|iyul|avgust|sentabr|oktabr|noyabr|dekabr|"
@@ -49,6 +53,22 @@ def _near(a, b, tol=7):
     return max(abs(x - y) for x, y in zip(a, b)) <= tol
 
 
+def _ticked_times(times: list[dict]) -> set[int]:
+    """Indexes of timestamp lines that carry read-receipt ticks (=> the bubble is YOURS)."""
+    out = set()
+    widths = []
+    for t in times:
+        n = len(t["text"].replace(" ", "")) or 1
+        widths.append((t["box"][2] - t["box"][0]) / n / max(t["box"][3] - t["box"][1], 1))
+    base = min(widths) if len(widths) >= 2 else 0.45
+    for i, t in enumerate(times):
+        if t.get("tail_ink", 0) >= 0.04:                 # tick glyph right after the time
+            out.add(i)
+        elif PURE_TIME_RE.match(t["text"]) and widths[i] >= max(base * 1.3, 0.58):   # OCR box swallowed the ticks
+            out.add(i)
+    return out
+
+
 def parse_chat(ocr: dict) -> dict:
     W, H = ocr["width"], ocr["height"]
     lines = sorted(ocr["lines"], key=lambda l: (l["box"][1], l["box"][0]))
@@ -59,13 +79,15 @@ def parse_chat(ocr: dict) -> dict:
         if l["box"][1] > H * 0.25:
             break
         if STATUS_RE.match(l["text"]):
-            if i > 0:
-                contact = lines[i - 1]["text"].strip()
+            above = [m for m in lines[:i] if m["box"][3] <= l["box"][1] + 4 and len(m["text"].strip()) > 1
+                     and l["box"][1] - m["box"][3] < (l["box"][3] - l["box"][1]) * 2]
+            if above:   # the name sits right above the status, roughly at the same x (not the back arrow)
+                contact = min(above, key=lambda m: abs(m["box"][0] - l["box"][0]) + (l["box"][1] - m["box"][3]))["text"].strip()
             header_bottom = l["box"][3]
             if GROUP_STATUS_RE.search(l["text"]):
                 chat_type = "group"
             break
-    if contact and contact.lower() in ("me", "saved messages", "избранное", "saqlangan xabarlar"):
+    if contact and contact.translate(LOOKALIKE).lower() in ("me", "saved messages", "избранное", "saqlangan xabarlar"):
         chat_type = "saved"
 
     # pinned-message bar under the header: its title line + the preview line below it
@@ -79,6 +101,7 @@ def parse_chat(ocr: dict) -> dict:
     # ---- 2. bubble colours = backgrounds behind timestamps
     body_lines = [l for l in lines if l["box"][1] > header_bottom and l["text"].strip()]
     times = [l for l in body_lines if TIME_RE.match(l["text"].strip())]
+    ticked = _ticked_times(times)
     cand = [l for l in body_lines if not TIME_RE.match(l["text"].strip())]
     refs = []
     for t in times:
@@ -86,17 +109,27 @@ def parse_chat(ocr: dict) -> dict:
             refs.append(t["bg"])
 
     body = []
+    last_bg, last_y = None, -10**9
+    fwd_until = -1
     for l in cand:
         t = l["text"].strip()
+        if re.match(r"(?i)\s*(forwarded from|переслано от|uzatildi)", t):
+            fwd_until = l["box"][3] + (l["box"][3] - l["box"][1]) * 1.6   # the channel/person name below it
+            continue
+        if l["box"][1] <= fwd_until and len(t.split()) <= 4:
+            continue
         if DATE_RE.match(t) or UI_RE.match(t) or COUNT_RE.match(t):
             continue
-        if refs and not any(_near(l["bg"], r) for r in refs):
+        on_bubble = any(_near(l["bg"], r, 12) for r in refs) or (
+            last_bg is not None and _near(l["bg"], last_bg, 6) and l["box"][1] - last_y < (l["box"][3] - l["box"][1]) * 1.6)
+        if refs and not on_bubble:        # (chain rule: gradient bubbles change colour slowly from line to line)
             continue                      # not on a message bubble: header bar, quote, avatar, photo, chip
         if not refs and len(t) <= 3 and t.isupper():
             continue                      # avatar initials when we have no colour information
         if l.get("score", 1) < 0.6:
             continue
         body.append({**l, "text": SIZE_TAIL_RE.sub("", TRAIL_TIME_RE.sub("", t))})
+        last_bg, last_y = l["bg"], l["box"][3]
 
     # ---- 3. sender names (coloured short line at the top of a bubble)
     def is_name(b):
@@ -145,11 +178,30 @@ def parse_chat(ocr: dict) -> dict:
         else:
             msgs.append({"side": b["side"], "sender": None, "text": b["text"], "x0": x0, "x1": x1, "y0": y0,
                          "y1": y1, "closed": False, "pending_sender": False})
-        for t in times:
+        for ti, t in enumerate(times):
             ty = (t["box"][1] + t["box"][3]) / 2
             if y0 - 2 <= ty <= y1 + lh * 0.6:
                 msgs[-1]["closed"] = True
+                msgs[-1]["ticks"] = ti in ticked
     msgs = [m for m in msgs if m["text"].strip()]
+    for ti, t in enumerate(times):
+        ty = (t["box"][1] + t["box"][3]) / 2
+        above = [m for m in msgs if m["y0"] <= ty and ty - m["y1"] < H * 0.2]
+        if above:
+            m = max(above, key=lambda m: m["y0"])
+            m["ticks"] = m.get("ticks", False) or ti in ticked
+    for a, b in zip(msgs[::-1][1:], msgs[::-1]):   # paragraphs of one bubble without their own time
+        if "ticks" not in a and "ticks" in b and abs(a["x0"] - b["x0"]) < 40 and b["y0"] - a["y1"] < (a["y1"] - a["y0"]) * 2.5 + 60:
+            a["ticks"] = b["ticks"]
+    if ticked:                            # ticks are the most reliable sign of who wrote what
+        method = "read ticks"
+        for m in msgs:
+            if "ticks" in m:              # message has a visible time: ticks -> yours, none -> theirs
+                m["side"] = "you" if m["ticks"] else "them"
+    if chat_type == "saved":
+        method = "saved messages"
+        for m in msgs:
+            m["side"] = "you"
     if chat_type == "dm" and len(senders) >= 2:
         chat_type = "group"
     return {"contact": contact, "chat_type": chat_type, "side_method": method, "senders": sorted(senders),
@@ -328,21 +380,38 @@ def ocr_fixed_url(url: str, popular: dict) -> str | None:
 
 
 def chat_urls(chat: dict) -> list[str]:
+    """All links in the screenshot (theirs first). Remembers who posted each one in chat['url_side']."""
     from .textclean import extract_urls
-    seen = []
-    for m in chat["messages"]:
+    found = []
+    for m in sorted(chat["messages"], key=lambda m: m["side"] != "them"):
         m["text"] = join_split_urls(m["text"])
         for u in extract_urls(m["text"]):
-            if u not in seen:
-                seen.append(u)
-    return seen
+            found.append((u, m["side"]))
+    urls, side, keys = [], {}, []
+    key = lambda x: re.sub(r"[^a-z0-9]", "", x.lower())   # OCR may drop "_" or "-" in one copy of a link
+    for u, s in found:                     # a link cut short by OCR is a prefix of the full one: keep the longest
+        k = key(u)
+        if any(o != u and key(o).startswith(k) and key(o) != k for o, _ in found) or k in keys:
+            continue
+        urls.append(u)
+        keys.append(k)
+        side[u] = s
+    chat["url_side"] = side
+    return urls
 
 
 def add_link_checks(r: dict, links: list[dict]) -> dict:
     """Merge sandbox-VM link results into a screenshot verdict."""
+    r.setdefault("notes", [])
+    owner = r["chat"].get("url_side", {})
     for l in links:
         res = l.get("result") or {}
         url = l.get("checked_url") or l["url"]
+        l["side"] = owner.get(l["url"], "them")
+        if l["side"] == "you":            # your own link: informative only, never makes the chat a "scam"
+            if res.get("verdict") in ("DANGEROUS", "SUSPICIOUS"):
+                r["notes"].append(f"the link you sent ({url[:60]}) looks {res['verdict'].lower()} in the sandbox VM")
+            continue
         if "error" in res and not res.get("dns_failed"):
             continue
         if res.get("dns_failed"):
@@ -357,4 +426,7 @@ def add_link_checks(r: dict, links: list[dict]) -> dict:
     r["score"] = sum(f["score"] for f in r["findings"])
     r["verdict"] = "DANGEROUS" if r["score"] >= 6 else "SUSPICIOUS" if r["score"] >= 3 else "SAFE"
     r["links"] = links
+    r["own_only"] = not any(m["side"] == "them" for m in r["chat"]["messages"])
+    if r["own_only"]:
+        r["verdict"], r["score"], r["findings"] = "SAFE", 0, []
     return r

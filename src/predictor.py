@@ -118,8 +118,9 @@ class Predictor:
             p_adj, note = self.url_reputation(u, p)
             url_res.append({"url": u, "prob": p_adj, "model_prob": p, "note": note, "flags": explain(u),
                             "malicious": p_adj >= self.url_thr})
-        bots = extract_bot_mentions(raw) + [u["url"].rsplit("/", 1)[-1].split("?")[0].lower()
+        bots = extract_bot_mentions(raw) + [parse(u["url"])[1].path.strip("/").split("/")[0].lower()
                                              for u in url_res if "opens a Telegram BOT" in " ".join(u["flags"])]
+        bots = [b for b in bots if b]
         files = extract_risky_files(raw)
 
         reasons, verdict = [], SAFE

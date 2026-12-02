@@ -58,6 +58,16 @@ def _text_colour(arr: np.ndarray, x0: int, y0: int, x1: int, y1: int, bg: list[i
     return [int(v) for v in ink.mean(0)] if len(ink) else list(bg)
 
 
+def _tail_ink(arr: np.ndarray, x0: int, y0: int, x1: int, y1: int, fg: list[int]) -> float:
+    """Share of text-coloured pixels just RIGHT of a text box. Telegram draws read-receipt ticks
+    (✓ / ✓✓) right after the time of YOUR messages only; OCR does not read them as text."""
+    h = max(y1 - y0, 1)
+    reg = arr[y0:y1 + 1, x1 + 2:min(x1 + 2 + int(1.8 * h), arr.shape[1] - 1)].reshape(-1, 3).astype(np.int32)
+    if len(reg) == 0:
+        return 0.0
+    return round(float((np.abs(reg - np.array(fg)).max(1) <= 45).mean()), 3)
+
+
 def ocr_image(data: bytes) -> dict:
     img = Image.open(io.BytesIO(data))
     img.load()
@@ -79,8 +89,9 @@ def ocr_image(data: bytes) -> dict:
             xs, ys = [p[0] for p in box], [p[1] for p in box]
             x0, y0, x1, y1 = int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))
             bg = _bubble_colour(arr, x0, y0, x1, y1)
+            fg = _text_colour(arr, x0, y0, x1, y1, bg)
             lines.append({"text": str(txt), "score": round(float(sc), 3), "box": [x0, y0, x1, y1],
-                          "bg": bg, "fg": _text_colour(arr, x0, y0, x1, y1, bg)})
+                          "bg": bg, "fg": fg, "tail_ink": _tail_ink(arr, x0, y0, x1, y1, fg)})
     return {"width": arr.shape[1], "height": arr.shape[0], "lines": lines}
 
 

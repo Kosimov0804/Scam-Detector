@@ -351,7 +351,11 @@ def render_chat_result(r: dict) -> str:
     if not chat["messages"]:
         return "🖼 I couldn't read any chat messages in this picture. Send a clearer screenshot of the conversation."
     title = {SAFE: "No scam signs found in this chat", SUSPICIOUS: "Suspicious chat", DANGEROUS: "Likely SCAM — stop replying"}[v]
-    lines = [f"{ICON[v]} <b>{title}</b>  (risk score {r['score']})"]
+    if r.get("own_only"):
+        title = "These are your own messages — nothing here is a scam against you"
+    lines = [f"{ICON[v]} <b>{title}</b>" + ("" if r.get("own_only") else f"  (risk score {r['score']})")]
+    for note in r.get("notes", []):
+        lines.append(f"⚠️ note: {esc(note)}")
     if chat.get("contact"):
         lines.append(f"👤 chat with: <b>{esc(chat['contact'])}</b>")
     if r["kind"] and v != SAFE:
@@ -361,7 +365,8 @@ def render_chat_result(r: dict) -> str:
     for l in r.get("links", []):
         res = l.get("result") or {}
         url = l.get("checked_url") or l["url"]
-        lines += ["", f"🧪 <b>Sandbox VM opened</b> <code>{esc(url[:70])}</code>"]
+        whose = " (a link you sent)" if l.get("side") == "you" else ""
+        lines += ["", f"🧪 <b>Sandbox VM opened</b> <code>{esc(url[:70])}</code>{whose}"]
         if l.get("ocr_fixed"):
             lines.append(f"   ℹ️ the picture showed <code>{esc(l['url'][:60])}</code> — that domain doesn't exist, "
                          f"so it was a reading error; I checked the real link instead")
@@ -378,6 +383,9 @@ def render_chat_result(r: dict) -> str:
         for f in [f for f in res.get("findings", []) if f["score"] > 0][:4]:
             lines.append(f"   • {esc(f['finding'])}")
         lines.append(f"   sandbox verdict: {ICON.get(res.get('verdict'), '')} {res.get('verdict')}")
+    if r.get("own_only"):
+        lines += ["", "<b>What I read:</b>"] + [f"🧑 you: <i>{esc(m['text'][:140])}</i>" for m in chat["messages"][:8]]
+        return "\n".join(lines + ["", "💡 I only judge messages written by other people. Links you sent were still opened in the sandbox VM."])
     kind_txt = {"group": "group chat", "saved": "Saved Messages", "dm": "private chat"}[chat["chat_type"]]
     lines.append(f"\n🤖 highest AI spam score of a message: <code>{bar(r['spam_prob'])}</code> {r['spam_prob']:.0%}  ({kind_txt})")
     lines += ["", "<b>What I read</b>" + ("" if chat["side_method"] != "unknown" else " (couldn't tell who wrote what)") + ":"]

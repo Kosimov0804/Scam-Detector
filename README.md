@@ -99,7 +99,7 @@ Full tables: `results/text_experiments.md` and `results/url_experiments.md` (reg
 | Messages (72k msgs: EN + RU + UZ Latin/Cyrillic) | own MLP, 2 hidden layers (128, 32), dropout 0.5; threshold = ≤ 1 % false alarms on validation | model: precision **0.987**, recall 0.962, F1 0.974, false alarms **0.86 %** |
 | Whole bot (model + reputation + rules) | — | false alarms **0.80 %**, spam caught **97.2 %**; unseen Uzbek scam templates **201/202** |
 | Links (12,029 URLs) | own MLP + live URLs we collected + reputation layer | F1 **0.94**; fresh live phishing F1 **0.95** |
-| Chat screenshots (`tests/eval_screenshots.py`) | parser + per-message scoring | **5/5** (before the fixes: 3/5, both safe group chats were false alarms) |
+| Chat screenshots (`tests/eval_screenshots.py`) | parser + per-message scoring + read ticks | **6/6** (before the fixes: 3/5, both safe group chats were false alarms) |
 
 Data experiments (same test set): SMS data only F1 0.72 · English only 0.86 · without the smishing + Uzbek scam files 0.91 ·
 without normal Uzbek Telegram text 0.97 (but then normal Uzbek messages get flagged). Adding the Russian and Uzbek data
@@ -123,6 +123,7 @@ Early versions flagged normal group chats. We traced every false alarm and fixed
 | Model alone must be ≥ 80 % sure (strict threshold) | two-stage: a medium score (60–80 %) counts only with an independent signal (asks for data, link, bot, file); "tell me the SMS code" is always flagged — no real bank asks for it | Yih et al. 2006 two-stage idea; Central Bank of Uzbekistan warnings |
 | Group screenshots were merged into one "message" (header, pinned bar, names, quotes) | parser keeps only text on message-bubble colours, reads sender names by text colour, scores **each group message separately**, DM-only rules off in groups | — (our design, tested with `tests/eval_screenshots.py`) |
 | OCR dropped Russian lines | PP-OCRv5 *eslav* model reads Latin + Cyrillic | RapidOCR model list |
+| Your OWN messages in a screenshot were judged as if a stranger sent them (forwarded Notcoin referral = "scam") | read-receipt ticks (✓/✓✓, drawn only on your messages) are detected next to each timestamp in the VM and decide who wrote what; Saved Messages = yours; your messages are never scored, links you sent are still opened in the VM and reported as information | — |
 | Links in screenshots were only judged by the URL model, and OCR misread `docs.google.com` as `docs.g00gle.com` (looks like a typosquat) | **every link** (text, screenshot, caption; up to 5) is opened in the sandbox VM; small screenshots are enlarged 2× before OCR; split links are re-joined; if the literal domain does not exist but an OCR-corrected one (0→o, 1→l, rn→m) is a popular site, the corrected link is checked — a *registered* look-alike stays flagged | — |
 
 ## Collecting our own data

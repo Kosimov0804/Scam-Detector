@@ -17,3 +17,5 @@ data/collected/private_*
 data/collected/bot_reports.csv
 tests/screenshots/*.png
 tests/screenshots/*.ocr.json
+tests/screenshots/*.webp
+tests/screenshots/*.jpg
