@@ -81,6 +81,8 @@ Quick check without Telegram: `.venv/bin/python -m src.predictor "your message h
 | `scripts/train_text.py`, `train_url.py` | experiments, model selection, saved models, plots → `results/` | team |
 | `src/predictor.py` | loads saved models, combines model scores + rules into a verdict | team |
 | `bot/bot.py` | Telegram bot (UI), `/report` collects new labelled data | team |
+| `src/chat_screenshot.py` | rebuilds a conversation from a **chat screenshot** (who wrote what via position / bubble colour) + chat scam patterns (wrong-number opener, fake identity, pivot to investment…) | team |
+| `sandbox/analyzer/image_ocr.py` | screenshot OCR inside the VM (RapidOCR engine) + bubble-colour sampling | team (OCR engine reused) |
 | `sandbox/analyzer/` | static file analyzer, URL inspector, HTTP API (runs in VM) | team |
 | `sandbox/vm/` | QEMU VM build/start/stop scripts, cloud-init, firewall | team |
 | `notebooks/…colab.ipynb` | whole training pipeline for Google Colab | team |
@@ -129,6 +131,7 @@ Adding the Russian and Uzbek data also fixed a real bug: before, any Russian tex
 | scikit-learn | **only** reference row #13 to sanity-check our own logistic regression | BSD |
 | python-telegram-bot, requests | bot framework, HTTP | LGPL / Apache |
 | androguard, pefile | parsing APK / Windows EXE files inside the VM | Apache / MIT |
+| RapidOCR (PaddleOCR PP-OCR models) + onnxruntime, Pillow | reading text from chat screenshots inside the VM | Apache 2.0 / MIT / HPND |
 | Ubuntu cloud image, QEMU | the sandbox virtual machine | various open-source |
 
 ## Limitations and future work
@@ -142,4 +145,7 @@ Adding the Russian and Uzbek data also fixed a real bug: before, any Russian tex
 - The smishing data is 100% spam, and we have few **legitimate** bank / delivery notifications, so real notices like
   "your order was delivered" can be flagged. Collecting such normal notifications as ham is a concrete next step.
 - The benign "live" URLs are Tranco homepages with generated paths, so the live false-alarm rate is optimistic.
+- Screenshot analysis relies on hand-written chat patterns for "wrong number" / pig-butchering scams; our text model
+  scores such Uzbek chats low because there is no training data for them yet. OCR uses English/Latin models, so
+  Cyrillic screenshots are read less reliably.
 - The URL inspector doesn't run JavaScript. A headless browser inside the VM would catch more phishing pages.

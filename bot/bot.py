@@ -32,6 +32,7 @@ from telegram.error import NetworkError, RetryAfter, TimedOut  # noqa: E402
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters  # noqa: E402
 
 from client import SandboxClient  # noqa: E402
+from src.chat_screenshot import SCAM_EXPLAIN, chat_findings, parse_chat  # noqa: E402
 from src.predictor import DANGEROUS, ORDER, SAFE, SUSPICIOUS, Predictor  # noqa: E402
 
 
@@ -155,6 +156,7 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "👋 I check Telegram messages for <b>spam, scams, phishing links and malicious files</b>.\n\n"
         "• <b>Forward</b> me a suspicious message or paste its text\n"
         "• Send me a <b>file</b> (.apk, .exe, .zip, .pdf …) — I open it only inside an isolated virtual machine\n"
+        "• Send a <b>screenshot of a chat</b> — I read it and tell you if the person is a scammer\n"
         "• Reply to a message with /report spam or /report ham to help improve the AI\n"
         "• /about — how it works", parse_mode=ParseMode.HTML)
 
@@ -273,6 +275,16 @@ async def on_file(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if doc.file_size and doc.file_size > MAX_TG_FILE:
         await reply(msg, render_file_result(name, metadata_report(doc, caption)))
         return
+    if (doc.mime_type or "").startswith("image/") and name.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) \
+            and (doc.file_size or 0) <= MAX_IMAGE:
+        try:
+            f = await with_retry(lambda: doc.get_file(read_timeout=60))
+            data = bytes(await with_retry(lambda: f.download_as_bytearray(read_timeout=120, connect_timeout=30)))
+        except NetworkError:
+            await reply(msg, "⚠️ Telegram was too slow sending me the picture. Please send it again.")
+            return
+        await check_screenshot(msg, data)
+        return
     if not await asyncio.to_thread(SANDBOX.available):
         await reply(msg, "⚠️ Sandbox VM is offline, so I won't touch this file. Admin: run sandbox/vm/start_vm.sh")
         return
@@ -296,6 +308,89 @@ async def on_file(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         r["score"] += sum(f["score"] for f in extra)
         r["verdict"] = DANGEROUS if r["score"] >= 6 else SUSPICIOUS if r["score"] >= 3 else "LOW_RISK"
     await edit(wait, render_file_result(name, r))
+
+
+# ------------------------------------------------------------------ screenshots
+MAX_IMAGE = 10 * 1024 * 1024
+
+
+def analyze_chat_image(ocr: dict) -> dict:
+    chat = parse_chat(ocr)
+    findings, kind = chat_findings(chat)
+    their_text = " ".join(m["text"] for m in chat["messages"] if m["side"] == "them")
+    t = PRED.analyze_text(their_text) if their_text else None
+    if t and t["spam_prob"] >= t["text_threshold"]:
+        findings.append({"score": 3, "finding": f"their messages look like spam/scam ({t['spam_prob']:.0%} by our AI model)"})
+    if t:
+        for reason in t["reasons"]:
+            if reason.startswith(("link", "mentions installable", "asks you to open a bot")):
+                findings.append({"score": 3, "finding": reason})
+    score = sum(f["score"] for f in findings)
+    verdict = DANGEROUS if score >= 6 else SUSPICIOUS if score >= 3 else SAFE
+    return {"chat": chat, "findings": sorted(findings, key=lambda f: -f["score"]), "kind": kind,
+            "score": score, "verdict": verdict, "spam_prob": t["spam_prob"] if t else 0.0}
+
+
+def render_chat_result(r: dict) -> str:
+    chat, v = r["chat"], r["verdict"]
+    if not chat["messages"]:
+        return "🖼 I couldn't read any chat messages in this picture. Send a clearer screenshot of the conversation."
+    title = {SAFE: "No scam signs found in this chat", SUSPICIOUS: "Suspicious chat", DANGEROUS: "Likely SCAM — stop replying"}[v]
+    lines = [f"{ICON[v]} <b>{title}</b>  (risk score {r['score']})"]
+    if chat.get("contact"):
+        lines.append(f"👤 chat with: <b>{esc(chat['contact'])}</b>")
+    if r["kind"] and v != SAFE:
+        lines += ["", f"🕵️ {esc(SCAM_EXPLAIN[r['kind']])}"]
+    if r["findings"]:
+        lines += ["", "<b>Red flags:</b>"] + [f"• {esc(f['finding'])}" for f in r["findings"][:8]]
+    lines.append(f"\n🤖 AI spam score of their messages: <code>{bar(r['spam_prob'])}</code> {r['spam_prob']:.0%}")
+    lines += ["", "<b>What I read</b>" + ("" if chat["side_method"] != "unknown" else " (couldn't tell who wrote what)") + ":"]
+    for m in chat["messages"][:10]:
+        who = "🧑 you" if m["side"] == "you" else "👤 them"
+        lines.append(f"{who}: <i>{esc(m['text'][:140])}</i>")
+    if len(chat["messages"]) > 10:
+        lines.append(f"… and {len(chat['messages']) - 10} more")
+    lines += ["", "💡 " + (
+        "Don't send money, codes or personal data, don't move to WhatsApp/other apps. Block and report the account." if v == DANGEROUS else
+        "Be careful with strangers: never share codes, card data or send money." if v == SUSPICIOUS else
+        "Nothing suspicious found — but stay careful with people you don't know.")]
+    return "\n".join(lines)
+
+
+async def check_screenshot(msg, data: bytes):
+    if not await asyncio.to_thread(SANDBOX.available):
+        await reply(msg, "⚠️ Sandbox VM is offline, so I won't open this picture. Admin: run sandbox/vm/start_vm.sh")
+        return
+    wait = await reply(msg, "🔎 reading the screenshot inside the sandbox VM…")
+    try:
+        ocr = await asyncio.to_thread(SANDBOX.analyze_image, data)
+    except Exception as e:
+        ocr = {"error": type(e).__name__}
+    if "error" in ocr:
+        await edit(wait, f"❗ Could not read this picture ({esc(str(ocr['error'])[:80])}). Please send it again.")
+        return
+    r = analyze_chat_image(ocr)
+    log.info("screenshot verdict=%s score=%d msgs=%d sides=%s", r["verdict"], r["score"], len(r["chat"]["messages"]), r["chat"]["side_method"])
+    await edit(wait, render_chat_result(r))
+
+
+async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    photo = msg.photo[-1]                       # largest resolution Telegram offers
+    if photo.file_size and photo.file_size > MAX_IMAGE:
+        await reply(msg, "⚠️ This picture is too large. Please send a normal screenshot.")
+        return
+    try:
+        f = await with_retry(lambda: photo.get_file(read_timeout=60))
+        data = bytes(await with_retry(lambda: f.download_as_bytearray(read_timeout=120, connect_timeout=30)))
+    except NetworkError:
+        await reply(msg, "⚠️ Telegram was too slow sending me the picture. Please send it again.")
+        return
+    await check_screenshot(msg, data)
+    if message_text(msg):                       # caption, e.g. "is this a scam?" — check links in it too
+        t = PRED.analyze_text(message_text(msg))
+        if t["urls"] or t["verdict"] != SAFE:
+            await reply(msg, render_text_result(t, []))
 
 
 async def report(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -356,6 +451,7 @@ def main():
     app.add_handler(CommandHandler("help", start))
     app.add_handler(CommandHandler("about", about))
     app.add_handler(CommandHandler("report", report))
+    app.add_handler(MessageHandler(filters.PHOTO, on_photo))
     app.add_handler(MessageHandler(filters.Document.ALL, on_file))
     app.add_handler(MessageHandler((filters.TEXT | filters.CAPTION) & ~filters.COMMAND, on_text))
     app.add_error_handler(on_error)

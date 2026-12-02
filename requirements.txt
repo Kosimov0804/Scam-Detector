@@ -12,6 +12,9 @@ requests>=2.31
 # sandbox analyzer (also installed inside the VM automatically)
 pefile>=2024.8.26
 androguard>=4.1
+rapidocr>=3.0            # screenshot OCR (runs in the VM; also used in SANDBOX_MODE=local)
+onnxruntime>=1.20
+pillow>=10
 # notebook (optional, to run the .ipynb locally)
 notebook
 nbformat

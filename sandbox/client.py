@@ -52,6 +52,19 @@ class SandboxClient:
         out["mode"] = "virtual machine"
         return out
 
+    def analyze_image(self, data: bytes) -> dict:
+        """OCR a screenshot. In the VM by default; local mode runs it in a separate process on the host."""
+        if self.mode == "local":
+            p = subprocess.run([sys.executable, "-I", "-c",
+                                "import sys,json,logging; logging.disable(50); sys.path.insert(0, sys.argv[1]); from image_ocr import ocr_image;"
+                                "print(json.dumps(ocr_image(sys.stdin.buffer.read())))",
+                                str(HERE / "analyzer")], input=data, capture_output=True, timeout=180)
+            if p.returncode:
+                return {"error": p.stderr.decode()[-300:]}
+            return json.loads(p.stdout.decode().strip().splitlines()[-1])
+        r = requests.post(self.url + "/analyze/image", data=data, timeout=180, headers={"X-Sandbox-Token": self.token})
+        return r.json()
+
     def analyze_url(self, url: str) -> dict:
         if self.mode == "local":
             return {"error": "URL inspection only runs inside the VM (start it with sandbox/vm/start_vm.sh)"}

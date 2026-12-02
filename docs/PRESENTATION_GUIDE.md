@@ -39,8 +39,10 @@ Commit regularly from **each member's own GitHub account**; the graders look at 
    2. "Telegram Premium FREE … t.me/…Bot" → ⛔ with reasons
    3. Russian/Uzbek scam text with an `.apk` link → ⛔
    4. send `demo_samples/photo.jpg.exe` (harmless, made by `scripts/make_demo_samples.py`) → ⛔ "double extension" (analysed inside the VM)
-   5. `/about` → shows model metrics + "sandbox online"
-   6. reply `/report spam` → it's saved to our dataset
+   5. send a **screenshot** of a "wrong number" chat ("Siz Raxmatmisiz?" … "Mening ismim Linda, Tayvandanman") → ⛔ with
+      red flags (fake identity: account "Lawrence Mitchell" vs "Linda") and the rebuilt conversation
+   6. `/about` → shows model metrics + "sandbox online"
+   7. reply `/report spam` → it's saved to our dataset
 8. **Conclusion**: what works, the limitations (static analysis only, few Uzbek spam examples), and future work
    (Android emulator for dynamic APK analysis, headless browser in the VM, more Uzbek data).
 

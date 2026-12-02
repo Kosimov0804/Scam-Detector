@@ -84,7 +84,7 @@ write_files:
       }}
 runcmd:
   - python3 -m venv /opt/sandbox/venv
-  - /opt/sandbox/venv/bin/pip install --no-cache-dir requests pefile androguard
+  - /opt/sandbox/venv/bin/pip install --no-cache-dir requests pefile androguard pillow numpy rapidocr onnxruntime
   - chown -R root:root /opt/sandbox && chmod -R a+rX /opt/sandbox
   - systemctl enable nftables && systemctl restart nftables
   - systemctl daemon-reload && systemctl enable sandbox.service
