@@ -10,3 +10,5 @@ sandbox/vm/.token
 .ipynb_checkpoints/
 trained_models.zip
 demo_samples/
+# third-party files with unconfirmed licences (see README)
+data/external/

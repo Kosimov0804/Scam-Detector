@@ -89,15 +89,16 @@ Quick check without Telegram: `.venv/bin/python -m src.predictor "your message h
 
 Full tables: `results/text_experiments.md` and `results/url_experiments.md` (regenerated on every training run).
 
-**Key results (run of 2026-12-02)**
+**Key results (run of 2026-12-02, test set = 9,559 messages, templates never seen in training)**
 
 | | Selected model | Test F1 | Other |
 |---|---|---|---|
-| Messages (47,115 msgs: EN + RU + UZ) | own MLP, 1 hidden layer (64), dropout 0.3 | **0.974** | AUC 0.998, false alarms 0.8%; sklearn reference 0.971 |
+| Messages (63,721 msgs: EN + RU + UZ) | own MLP, 2 hidden layers (128, 32), dropout 0.5 | **0.979** | AUC 0.998, false alarms 1.7%; sklearn reference 0.975 |
 | Links (12,029 URLs) | own MLP + live URLs we collected | **0.938** | on fresh live phishing: F1 **0.95** (0.84 without our live data) |
 
-Data experiments: training on SMS data only gives F1 0.40, and on English data only F1 0.63. Adding the Russian and Uzbek data
-also fixed a real bug: before, any Russian text was flagged as spam.
+Data experiments (same test set): SMS data only gives F1 0.72, English data only 0.80, and everything except the
+smishing + Uzbek files 0.91, so each data addition clearly helps. Held-out Uzbek scam templates: 164/164 caught.
+Adding the Russian and Uzbek data also fixed a real bug: before, any Russian text was flagged as spam.
 - **Message model:** majority baseline, keyword rules, Naive Bayes (2 feature sets), Logistic Regression
   (4 variants), MLP (3 architectures), a **data-version** experiment (SMS-only data, and English-only data, vs. the full multilingual data), and sklearn
   as a reference check of our implementation.
@@ -118,6 +119,8 @@ also fixed a real bug: before, any Russian text was flagged as spam.
 | [thehamkercat/telegram-spam-ham](https://huggingface.co/datasets/thehamkercat/telegram-spam-ham) | message training data | WTFPL |
 | [alt-gnome/telegram-spam](https://huggingface.co/datasets/alt-gnome/telegram-spam) | **Russian** Telegram chat messages (spam/ham) | CC0 |
 | [risqaliyevds/uzbek-sentiment-analysis](https://huggingface.co/datasets/risqaliyevds/uzbek-sentiment-analysis) | 4,000 **Uzbek** app reviews, used only as normal (ham) Uzbek text | MIT |
+| IMC25 Smishing Dataset (Agarwal et al. 2025) + spam-and-marketing-sms (S. Chua), via `data/external/real_spam.csv` | 15,364 real English smishing SMS (bank, delivery, government…) — spam only | research dataset, licence to be confirmed; file not in this repo |
+| `data/external/uz_spam_synthetic.csv` (found online by the team) | 1,500 **synthetic** Uzbek Telegram scam messages from 36 templates — spam only | origin/licence to be confirmed; file not in this repo |
 | [UCI SMS Spam Collection](https://archive.ics.uci.edu/dataset/228/sms+spam+collection) | message training data | CC BY 4.0 |
 | [pirocheto/phishing-url](https://huggingface.co/datasets/pirocheto/phishing-url) (Hannousse & Yahiouche 2021) | URL training data | see dataset card |
 | [OpenPhish community feed](https://openphish.com/), optional [URLhaus](https://urlhaus.abuse.ch/) | live malicious URLs | free community feeds |
@@ -130,10 +133,13 @@ also fixed a real bug: before, any Russian text was flagged as spam.
 
 ## Limitations and future work
 
-- There is **no public Uzbek spam dataset**. Uzbek text in training is all ham (app reviews), so Uzbek scams are caught
-  mainly by the link model and rules. Collecting real Uzbek scam messages (`data/collected/`, `/report`) is the most
-  valuable next step. Experiment #14 measures how much the Russian/Uzbek data changes results.
+- Uzbek spam in training is **synthetic** (36 templates) and Uzbek ham is app reviews, so the model may partly learn
+  "template style" rather than "scam". The split keeps whole templates out of training so the test score is honest, but
+  collecting **real** Uzbek scam messages (`data/collected/`, `/report`) is still the most valuable next step.
+  Experiments #14 and #15 measure what the multilingual and the external data each add.
 - The sandbox does **static** analysis only: files are never executed. Real dynamic analysis would need an Android emulator
   for APKs and a Windows VM for EXEs, e.g. CAPE Sandbox.
+- The smishing data is 100% spam, and we have few **legitimate** bank / delivery notifications, so real notices like
+  "your order was delivered" can be flagged. Collecting such normal notifications as ham is a concrete next step.
 - The benign "live" URLs are Tranco homepages with generated paths, so the live false-alarm rate is optimistic.
 - The URL inspector doesn't run JavaScript. A headless browser inside the VM would catch more phishing pages.

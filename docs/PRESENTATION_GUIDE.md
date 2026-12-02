@@ -30,6 +30,9 @@ Commit regularly from **each member's own GitHub account**; the graders look at 
    - A model trained on a 2021 URL dataset missed 2026 phishing → added URLs we collected live.
    - 125 MB model file > GitHub limit → float16 storage + zero weights for never-seen features.
    - URLhaus feed started requiring an API key (Oct 2026) → made it optional.
+   - Uzbek synthetic spam comes from only 36 templates → split by template so the test only has unseen templates.
+   - Anonymised datasets use tags like `<PHONE>` → mapped to the same tokens as real numbers so tags aren't a spam signal.
+   - Smishing data is all spam → legitimate delivery/bank notices get flagged; need to collect real ones as ham.
 6. **Experiments & results**: tables in `results/text_experiments.md` and `results/url_experiments.md`, plots `results/*.png`.
 7. **Live demo** (switch to Telegram):
    1. normal message → ✅

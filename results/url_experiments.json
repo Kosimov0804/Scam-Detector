@@ -102,7 +102,7 @@
    "live_f1": 0.8444,
    "live_recall": 0.9212,
    "live_false_alarm": 0.2671,
-   "train_sec": 6.7,
+   "train_sec": 6.4,
    "selected": ""
   },
   {
@@ -117,7 +117,7 @@
    "live_f1": 0.837,
    "live_recall": 0.9333,
    "live_false_alarm": 0.3043,
-   "train_sec": 10.8,
+   "train_sec": 10.6,
    "selected": ""
   },
   {
@@ -132,7 +132,7 @@
    "live_f1": 0.9512,
    "live_recall": 0.9455,
    "live_false_alarm": 0.0435,
-   "train_sec": 15.2,
+   "train_sec": 11.5,
    "selected": "\u2714"
   }
  ],
@@ -148,7 +148,7 @@
   "live_f1": 0.9512,
   "live_recall": 0.9455,
   "live_false_alarm": 0.0435,
-  "train_sec": 15.2,
+  "train_sec": 11.5,
   "selected": "\u2714"
  },
  "threshold": 0.49

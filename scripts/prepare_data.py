@@ -13,7 +13,15 @@ Pipeline for messages
   4. resolve label conflicts: same cleaned text labelled both spam and ham -> drop
   5. de-duplicate ACROSS sources (the Telegram dataset already contains many SMS
      messages – without this step test messages leak into training!)
-  6. stratified 70/15/15 train/val/test split with a fixed seed
+  6. GROUPED, stratified 70/15/15 train/val/test split with a fixed seed:
+     messages generated from the same template (Uzbek synthetic set, near-copy
+     smishing campaigns) always land in the SAME split, so the test set measures
+     generalisation to unseen templates instead of memorised ones.
+
+External files (data/external/, added by the team; see README "Reuse disclosure"):
+  real_spam.csv          real English smishing (IMC25, Agarwal et al. 2025 + S. Chua)
+  uz_spam_synthetic.csv  synthetic Uzbek Telegram scams (36 templates)
+  train.csv / test.csv   NOT used: re-packaged copy of the UCI SMS data we already have
 
 Usage:  python scripts/prepare_data.py
 """
@@ -33,6 +41,7 @@ sys.path.insert(0, str(ROOT))
 from src.textclean import clean_text  # noqa: E402
 
 RAW, COLLECTED, OUT = ROOT / "data/raw", ROOT / "data/collected", ROOT / "data/processed"
+EXTERNAL = ROOT / "data/external"
 SEED = 42
 LOG = []
 
@@ -42,17 +51,23 @@ def log(s=""):
     LOG.append(s)
 
 
-def stratified_split(df, seed=SEED, val=0.15, test=0.15):
+def grouped_split(df, seed=SEED, val=0.15, test=0.15):
+    """Stratified by label; whole groups (templates) go to one split. Ungrouped rows are groups of 1."""
     rng = np.random.default_rng(seed)
-    split = np.empty(len(df), dtype=object)
+    split = pd.Series("train", index=df.index, dtype=object)
     for lab in (0, 1):
-        idx = np.where(df.label.values == lab)[0]
-        rng.shuffle(idx)
-        n_te, n_va = int(len(idx) * test), int(len(idx) * val)
-        split[idx[:n_te]] = "test"
-        split[idx[n_te:n_te + n_va]] = "val"
-        split[idx[n_te + n_va:]] = "train"
-    return split
+        sub = df[df.label == lab]
+        sizes = sub.groupby("group").size()
+        groups = sizes.index.to_numpy()
+        rng.shuffle(groups)
+        n = len(sub)
+        done, target = 0, {"test": n * test, "val": n * (test + val)}
+        assign = {}
+        for g in groups:
+            assign[g] = "test" if done < target["test"] else "val" if done < target["val"] else "train"
+            done += sizes[g]
+        split[sub.index] = sub.group.map(assign)
+    return split.values
 
 
 # ---------------------------------------------------------------------------
@@ -76,6 +91,19 @@ def load_messages() -> pd.DataFrame:
     uz = uz[uz.normalized_review_text.str.split().str.len() >= 5].sample(4000, random_state=SEED)
     frames.append(pd.DataFrame({"text_raw": uz.normalized_review_text, "label": 0, "source": "uzbek_reviews_ham"}))
 
+    # ---- external files provided by the team ------------------------------------
+    rs = EXTERNAL / "real_spam.csv"
+    if rs.exists():
+        d = pd.read_csv(rs)
+        src = np.where(d.source.str.contains("IMC25", na=False), "smishing_imc25", "sms_chua")
+        frames.append(pd.DataFrame({"text_raw": d.text, "label": (d.label == "spam").astype(int), "source": src,
+                                    "group": "rs:" + d.template_group.astype(str)}))
+    uzs = EXTERNAL / "uz_spam_synthetic.csv"
+    if uzs.exists():
+        d = pd.read_csv(uzs)
+        frames.append(pd.DataFrame({"text_raw": d.text, "label": (d.label == "spam").astype(int), "source": "uz_synthetic",
+                                    "group": "uz:" + d.template_id.astype(str)}))
+
     # our own collected data (screenshots typed in, forwarded spam, bot /report submissions ...)
     for f in sorted(COLLECTED.glob("*.csv")):
         if "TEMPLATE" in f.name:
@@ -87,6 +115,9 @@ def load_messages() -> pd.DataFrame:
         lab = c.label.astype(str).str.lower().map({"spam": 1, "scam": 1, "phishing": 1, "1": 1, "ham": 0, "safe": 0, "0": 0})
         frames.append(pd.DataFrame({"text_raw": c.text, "label": lab, "source": "collected:" + f.stem}))
     df = pd.concat(frames, ignore_index=True)
+    if "group" not in df:
+        df["group"] = np.nan
+    df["group"] = df.group.fillna(pd.Series("row:" + df.index.astype(str), index=df.index))
     df = df[df.label.notna()].copy()
     df["label"] = df.label.astype(int)
     df["text_raw"] = df.text_raw.astype(str)
@@ -124,13 +155,22 @@ def build_text_dataset():
     log(f"- removed duplicates: {n2 - len(df)}  (of which {dup_cross} texts appeared in more than one source)")
 
     df = df.reset_index(drop=True)
-    df["split"] = stratified_split(df)
+    df["split"] = grouped_split(df)
+    for src in ("uz_synthetic", "smishing_imc25"):
+        g = df[df.source == src]
+        if len(g):
+            tr_g, te_g = set(g[g.split == "train"].group), set(g[g.split == "test"].group)
+            log(f"- {src}: {g.group.nunique()} templates/groups, {len(te_g)} held out for test, "
+                f"overlap train/test templates: {len(tr_g & te_g)}")
+    for f in ("train.csv", "test.csv"):
+        if (EXTERNAL / f).exists():
+            log(f"- data/external/{f}: NOT used — a re-packaged copy of the UCI SMS Spam Collection already included")
     log(f"\n**Final: {len(df)} messages, spam rate {df.label.mean():.1%}**\n")
     log("| split | rows | spam |\n|---|---|---|")
     for s in ("train", "val", "test"):
         g = df[df.split == s]
         log(f"| {s} | {len(g)} | {g.label.sum()} |")
-    df[["text_raw", "text", "label", "source", "split"]].to_csv(OUT / "text_dataset.csv", index=False)
+    df[["text_raw", "text", "label", "source", "group", "split"]].to_csv(OUT / "text_dataset.csv", index=False)
 
 
 # ---------------------------------------------------------------------------

@@ -18,6 +18,11 @@ Steps
   5. leet-speak de-obfuscation inside words: "fr33" -> "free", "m0ney" -> "money"
   6. drop punctuation, keep letters/digits of ANY script (Latin, Cyrillic, ...)
   7. collapse whitespace
+
+  Anonymised datasets use tags such as <URL>, <PHONE>, <HANDLE>. They are mapped
+  to the SAME tokens real links / phone numbers / usernames get ("url", "phone",
+  "mention"); otherwise "contains <PHONE>" would itself become a spam signal.
+  Real phone numbers (+998 90 123 45 67, 08719839835 ...) also become "phone".
 """
 import re
 import unicodedata
@@ -36,6 +41,14 @@ LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t"
 LEET_WORD_RE = re.compile(r"\b(?=\w*[a-z])(?=\w*[013457])[a-z013457]{3,}\b")
 NON_WORD_RE = re.compile(r"[^\w\s]|_", re.UNICODE)
 SPACE_RE = re.compile(r"\s+")
+PLACEHOLDERS = [(re.compile(r"<\s*(?:url|link)\s*>", re.I), " url "), (re.compile(r"<\s*email\s*>", re.I), " email "),
+                (re.compile(r"<\s*(?:handle|user(?:name)?|mention)\s*>", re.I), " mention "),
+                (re.compile(r"<\s*phone(?:_?number)?\s*>", re.I), " phone "),
+                (re.compile(r"<[A-Z][A-Z0-9_]{1,40}>"), " ")]          # any other anonymisation tag: drop
+PHONE_RE = re.compile(
+    r"(?<![\w+])\+\d{1,3}[\s.-]?\(?\d{2,3}\)?[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)"   # +998 90 123 45 67
+    r"|(?<![\w+])\(?0\d{2,4}\)?[\s.-]?\d{3,4}[\s.-]?\d{3,4}(?!\d)"                            # 0871 983 9835
+    r"|(?<![\w+])\d{9,13}(?!\d)")                                                                 # 08719839835
 
 
 def normalize_unicode(text: str) -> str:
@@ -55,6 +68,9 @@ def clean_text(text) -> str:
     if text is None:
         return ""
     text = normalize_unicode(str(text))
+    for rx, tok in PLACEHOLDERS:          # before lower(): the catch-all tag pattern needs CAPITALS
+        text = rx.sub(tok, text)
+    text = PHONE_RE.sub(" phone ", text)
     text = text.lower()
     text = EMAIL_RE.sub(" email ", text)
     text = URL_RE.sub(" url ", text)

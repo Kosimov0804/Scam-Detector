@@ -10,9 +10,9 @@ train 6496, val 1161, test 3772 (2021 dataset) + live set collected by us: 600 U
 |   4 | Logistic regression (own) | 25 lexical features only          |   0.7643 |    0.7831 |           0.7922 |        0.7741 |     0.8634 |    0.7712 |        0.9091 |             0.4596 |         0.1 |            |
 |   5 | Logistic regression (own) | char n-grams only                 |   0.9178 |    0.9179 |           0.9289 |        0.9072 |     0.9765 |    0.7898 |        0.8424 |             0.2981 |         0.1 |            |
 |   6 | Logistic regression (own) | char n-grams + lexical            |   0.9188 |    0.9286 |           0.9511 |        0.9072 |     0.9813 |    0.8329 |        0.8909 |             0.2547 |         0.1 |            |
-|   7 | Neural net MLP (own)      | char+lexical, hidden 64           |   0.926  |    0.9331 |           0.9422 |        0.9242 |     0.9837 |    0.8444 |        0.9212 |             0.2671 |         6.7 |            |
-|   8 | Neural net MLP (own)      | char+lexical, hidden (128,32)     |   0.9362 |    0.9368 |           0.9469 |        0.9268 |     0.9837 |    0.837  |        0.9333 |             0.3043 |        10.8 |            |
-|   9 | Neural net MLP (own)      | DATA: + live URLs collected today |   0.9341 |    0.9382 |           0.951  |        0.9258 |     0.9839 |    0.9512 |        0.9455 |             0.0435 |        15.2 | ✔          |
+|   7 | Neural net MLP (own)      | char+lexical, hidden 64           |   0.926  |    0.9331 |           0.9422 |        0.9242 |     0.9837 |    0.8444 |        0.9212 |             0.2671 |         6.4 |            |
+|   8 | Neural net MLP (own)      | char+lexical, hidden (128,32)     |   0.9362 |    0.9368 |           0.9469 |        0.9268 |     0.9837 |    0.837  |        0.9333 |             0.3043 |        10.6 |            |
+|   9 | Neural net MLP (own)      | DATA: + live URLs collected today |   0.9341 |    0.9382 |           0.951  |        0.9258 |     0.9839 |    0.9512 |        0.9455 |             0.0435 |        11.5 | ✔          |
 
 **Selected:** #9 Neural net MLP (own) — DATA: + live URLs collected today, threshold 0.49.
 

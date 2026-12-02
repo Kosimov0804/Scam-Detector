@@ -98,6 +98,14 @@ He = Standardizer().fit(H[0][en])
 Xe = [hstack(ve.transform(d.text), He.transform(h)) for d, h in zip((tr[en], va, te), (H[0][en], H[1], H[2]))]
 run(14, "Logistic regression (own)", "DATA: English sources only", LogisticRegression(epochs=EP, verbose=False), *Xe, ytr=tr.label.values[en])
 
+# Data-version experiment 3: without the team-added external files (real smishing + Uzbek synthetic)
+NEW = ["smishing_imc25", "sms_chua", "uz_synthetic"]
+old = ~tr.source.isin(NEW).values
+vo = HashingTfidf().fit(tr.text[old])
+Ho = Standardizer().fit(H[0][old])
+Xo = [hstack(vo.transform(d.text), Ho.transform(h)) for d, h in zip((tr[old], va, te), (H[0][old], H[1], H[2]))]
+run(15, "Logistic regression (own)", "DATA: without smishing + Uzbek files", LogisticRegression(epochs=EP, verbose=False), *Xo, ytr=tr.label.values[old])
+
 # Reference: a library implementation, only to check our own code is correct (REUSED, not our model)
 try:
     from sklearn.linear_model import LogisticRegression as SkLR
