@@ -62,10 +62,19 @@ def _tail_ink(arr: np.ndarray, x0: int, y0: int, x1: int, y1: int, fg: list[int]
     """Share of text-coloured pixels just RIGHT of a text box. Telegram draws read-receipt ticks
     (✓ / ✓✓) right after the time of YOUR messages only; OCR does not read them as text."""
     h = max(y1 - y0, 1)
-    reg = arr[y0:y1 + 1, x1 + 2:min(x1 + 2 + int(1.8 * h), arr.shape[1] - 1)].reshape(-1, 3).astype(np.int32)
+    reg = arr[y0:y1 + 1, x1 + 2:min(x1 + 2 + int(1.8 * h), arr.shape[1] - 1)].reshape(-1, 3).astype(np.float64)
     if len(reg) == 0:
         return 0.0
-    return round(float((np.abs(reg - np.array(fg)).max(1) <= 45).mean()), 3)
+    close = (np.abs(reg - np.array(fg)).max(1) <= 45).mean()
+    # JPEG-robust variant: pixels on the colour line from bubble to time-text colour (same hue as the time)
+    bg = _bubble_colour(arr, x0, y0, x1, y1)
+    b = np.array(bg, np.float64)
+    v = np.array(fg, np.float64) - b
+    L = float(v @ v) + 1e-6
+    t = ((reg - b) @ v) / L
+    resid = np.linalg.norm((reg - b) - np.outer(t, v), axis=1)
+    proj = ((t > 0.45) & (t < 1.6) & (resid < 40)).mean()
+    return round(float(max(close, proj)), 3)
 
 
 def ocr_image(data: bytes) -> dict:

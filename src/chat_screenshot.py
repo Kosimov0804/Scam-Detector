@@ -22,7 +22,9 @@ Input : OCR result from the sandbox VM  {"width", "height", "lines": [{text, box
 """
 import re
 
-TIME_RE = re.compile(r"^\s*(?:edited\s+|изменено\s+|tahrirlangan\s+)?(?:[\d.,]+[KkMm]?\s*)?\d{1,2}[:.]\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?\s*$")
+TICKS_TXT = r"(?:\s*[✓✔√/\\vVW]{1,3})"     # read-receipt ticks that OCR sometimes reads as characters
+TIME_RE = re.compile(r"^\s*(?:edited\s+|изменено\s+|tahrirlangan\s+)?(?:[\d.,]+[KkMm]?\s*)?\d{1,2}[:.]\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?" + TICKS_TXT + r"?\s*$")
+TICKS_END_RE = re.compile(r"\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?" + TICKS_TXT + r"\s*$")
 PURE_TIME_RE = re.compile(r"^\s*\d{1,2}[:.]\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?\s*$")
 LOOKALIKE = str.maketrans("АВСЕНКМОРТХаеорсухМ", "ABCEHKMOPTXaeopcyxM")   # Cyrillic letters OCR returns for Latin ones
 TRAIL_TIME_RE = re.compile(r"\s+(?:edited\s+)?(?:\d+\s+)?\d{1,2}[:.]\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?\s*$")
@@ -53,6 +55,15 @@ def _near(a, b, tol=7):
     return max(abs(x - y) for x, y in zip(a, b)) <= tol
 
 
+def _valid_time(text: str) -> bool:
+    """'9:47 PM' yes; '19:47 PM' no — that is a reply counter '1' glued to the time (wider box, but no ticks)."""
+    m = re.match(r"^\s*(\d{1,2})[:.](\d{2})\s?([AaPp]\.?[Mm]\.?)?\s*$", text)
+    if not m:
+        return False
+    h, mi, ampm = int(m.group(1)), int(m.group(2)), m.group(3)
+    return mi < 60 and (1 <= h <= 12 if ampm else h <= 23) and not (len(m.group(1)) == 2 and m.group(1)[0] == "0" and ampm)
+
+
 def _ticked_times(times: list[dict]) -> set[int]:
     """Indexes of timestamp lines that carry read-receipt ticks (=> the bubble is YOURS)."""
     out = set()
@@ -62,9 +73,9 @@ def _ticked_times(times: list[dict]) -> set[int]:
         widths.append((t["box"][2] - t["box"][0]) / n / max(t["box"][3] - t["box"][1], 1))
     base = min(widths) if len(widths) >= 2 else 0.45
     for i, t in enumerate(times):
-        if t.get("tail_ink", 0) >= 0.04:                 # tick glyph right after the time
+        if t.get("tail_ink", 0) >= 0.03 or TICKS_END_RE.search(t["text"]):   # tick glyph right after the time
             out.add(i)
-        elif PURE_TIME_RE.match(t["text"]) and widths[i] >= max(base * 1.3, 0.58):   # OCR box swallowed the ticks
+        elif _valid_time(t["text"]) and widths[i] >= max(base * 1.3, 0.58):   # OCR box swallowed the ticks
             out.add(i)
     return out
 
@@ -305,6 +316,16 @@ SCAM_EXPLAIN = {
 MSG_FLAG = 0.90          # a single OCR'd message must be very clearly spam to count (OCR noise, short texts)
 
 
+# text of this bot's own reports (a screenshot of a previous answer must not be judged again)
+REPORT_RE = re.compile(r"(?i)(red flags:|sandbox vm opened|sandbox verdict|what i read|ai spam score|risk score|"
+                       r"likely scam|stop replying|no scam signs|scam bots steal|these are your own messages|"
+                       r"phishing score|checked: file name|analysed in: virtual machine)")
+
+
+def is_bot_report(text: str) -> bool:
+    return bool(REPORT_RE.search(text))
+
+
 def analyze_chat(chat: dict, predictor) -> dict:
     """Combine conversation patterns (private chats only) with per-message model scores."""
     findings, kind = ([], None)
@@ -313,7 +334,7 @@ def analyze_chat(chat: dict, predictor) -> dict:
 
     flagged, max_p = [], 0.0
     for m in chat["messages"]:
-        if m["side"] != "them":
+        if m["side"] != "them" or is_bot_report(m["text"]):
             continue
         r = predictor.analyze_text(m["text"])
         p = r["spam_prob"] if len(m["text"].split()) >= 3 else 0.0
@@ -330,6 +351,13 @@ def analyze_chat(chat: dict, predictor) -> dict:
         model_only = [f for f in findings if f["finding"].startswith("message looks like")]
         for f in model_only[2:]:
             f["score"] = 0
+    uniq, seen = [], set()
+    for f in findings:                    # the same red flag from several messages counts once
+        key = re.sub(r"^[^:]{1,40}: (?=(link|mentions|asks))", "", f["finding"])
+        if key not in seen:
+            seen.add(key)
+            uniq.append(f)
+    findings = uniq
     score = sum(f["score"] for f in findings)
     verdict = "DANGEROUS" if score >= 6 else "SUSPICIOUS" if score >= 3 else "SAFE"
     return {"chat": chat, "findings": sorted([f for f in findings if f["score"]], key=lambda f: -f["score"]),

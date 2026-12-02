@@ -17,6 +17,7 @@ import asyncio
 import csv
 import datetime as dt
 import html
+import json
 import logging
 import os
 import pathlib
@@ -32,7 +33,8 @@ from telegram.error import NetworkError, RetryAfter, TimedOut  # noqa: E402
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters  # noqa: E402
 
 from client import SandboxClient  # noqa: E402
-from src.chat_screenshot import SCAM_EXPLAIN, add_link_checks, analyze_chat, chat_urls, ocr_fixed_url, parse_chat  # noqa: E402
+from src.chat_screenshot import (LOOKALIKE, SCAM_EXPLAIN, add_link_checks, analyze_chat, chat_urls,  # noqa: E402
+                                 is_bot_report, ocr_fixed_url, parse_chat)
 from src.predictor import DANGEROUS, ORDER, SAFE, SUSPICIOUS, Predictor  # noqa: E402
 
 
@@ -340,6 +342,7 @@ async def on_file(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 # ------------------------------------------------------------------ screenshots
 MAX_IMAGE = 10 * 1024 * 1024
+BOT_NAMES = {"spam detector"}           # filled with this bot's real name/username at start-up
 
 
 def analyze_chat_image(ocr: dict) -> dict:
@@ -406,6 +409,14 @@ async def check_screenshot(msg, data: bytes):
         await reply(msg, "⚠️ Sandbox VM is offline, so I won't open this picture. Admin: run sandbox/vm/start_vm.sh")
         return
     wait = await reply(msg, "🔎 reading the screenshot inside the sandbox VM…")
+    debug_dir = os.environ.get("DEBUG_SAVE_DIR")   # optional: keep received screenshots locally to debug OCR
+    if debug_dir:
+        try:
+            d = pathlib.Path(debug_dir); d.mkdir(parents=True, exist_ok=True)
+            stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+            (d / f"{stamp}.img").write_bytes(data)
+        except OSError:
+            pass
     try:
         ocr = await asyncio.to_thread(SANDBOX.analyze_image, data)
     except Exception as e:
@@ -414,6 +425,13 @@ async def check_screenshot(msg, data: bytes):
         await edit(wait, f"❗ Could not read this picture ({esc(str(ocr['error'])[:80])}). Please send it again.")
         return
     chat = parse_chat(ocr)
+    contact = (chat.get("contact") or "").translate(LOOKALIKE).lower().strip()
+    reports = [m for m in chat["messages"] if is_bot_report(m["text"])]
+    if contact in BOT_NAMES or (reports and len(reports) * 2 >= len([m for m in chat["messages"] if m["side"] == "them"])):
+        await edit(wait, "🙂 This is a screenshot of <b>our own chat</b> — the text in it is my earlier report, not a message "
+                         "from a scammer.\n\nTo check something, send me a screenshot of the <b>other</b> chat, or forward "
+                         "the suspicious message / file / link directly.")
+        return
     urls = chat_urls(chat)
     links = []
     if urls:
@@ -424,6 +442,11 @@ async def check_screenshot(msg, data: bytes):
                 for m in chat["messages"]:
                     m["text"] = m["text"].replace(l["url"], l["checked_url"])
     r = add_link_checks(analyze_chat(chat, PRED), links)
+    if debug_dir:
+        try:
+            (pathlib.Path(debug_dir) / f"{stamp}.ocr.json").write_text(json.dumps(ocr, ensure_ascii=False))
+        except OSError:
+            pass
     log.info("screenshot verdict=%s score=%d msgs=%d sides=%s", r["verdict"], r["score"], len(r["chat"]["messages"]), r["chat"]["side_method"])
     await edit(wait, render_chat_result(r))
 
@@ -491,6 +514,8 @@ def main():
         sys.exit("Set TELEGRAM_BOT_TOKEN in .env (get one from @BotFather)")
     log.info("sandbox mode=%s available=%s", SANDBOX.mode, SANDBOX.available())
     async def post_init(application):
+        me = await application.bot.get_me()
+        BOT_NAMES.update({(me.first_name or "").lower(), (me.username or "").lower(), "@" + (me.username or "").lower()})
         await application.bot.set_my_commands([
             ("start", "how to use the bot"),
             ("about", "how it works + model accuracy"),

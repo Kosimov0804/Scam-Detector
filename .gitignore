@@ -19,3 +19,8 @@ tests/screenshots/*.png
 tests/screenshots/*.ocr.json
 tests/screenshots/*.webp
 tests/screenshots/*.jpg
+debug/
+tests/screenshots/**/*.jpg
+tests/screenshots/**/*.png
+tests/screenshots/**/*.webp
+tests/screenshots/**/*.ocr.json
