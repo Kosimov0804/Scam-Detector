@@ -32,7 +32,7 @@ from telegram.error import NetworkError, RetryAfter, TimedOut  # noqa: E402
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters  # noqa: E402
 
 from client import SandboxClient  # noqa: E402
-from src.chat_screenshot import SCAM_EXPLAIN, analyze_chat, parse_chat  # noqa: E402
+from src.chat_screenshot import SCAM_EXPLAIN, add_link_checks, analyze_chat, chat_urls, ocr_fixed_url, parse_chat  # noqa: E402
 from src.predictor import DANGEROUS, ORDER, SAFE, SUSPICIOUS, Predictor  # noqa: E402
 
 
@@ -77,17 +77,38 @@ def bar(p: float) -> str:
     return "█" * n + "░" * (10 - n)
 
 
-async def deep_check_urls(urls: list[dict]) -> list[dict]:
-    """Open links inside the VM (max 3), in a thread so the bot stays responsive."""
-    out = []
-    if not urls or not await asyncio.to_thread(SANDBOX.available) or SANDBOX.mode == "local":
-        return out
-    for u in urls[:3]:
+MAX_LINKS = 5
+
+
+async def vm_check_links(urls: list[str], from_ocr: bool = False) -> list[dict]:
+    """Open EVERY link (up to MAX_LINKS) inside the sandbox VM, in parallel threads.
+    from_ocr: if a link read from a screenshot points to a domain that doesn't exist but a corrected
+    version (OCR confusions 0/o, 1/l, rn/m ...) is a popular site, check the corrected link instead."""
+    if not urls or SANDBOX.mode == "local" or not await asyncio.to_thread(SANDBOX.available):
+        return []
+
+    async def one(url):
         try:
-            out.append(await asyncio.to_thread(SANDBOX.analyze_url, u["url"]))
+            res = await asyncio.to_thread(SANDBOX.analyze_url, url)
         except Exception as e:
-            out.append({"url": u["url"], "error": str(e)[:100]})
-    return out
+            return {"url": url, "result": {"url": url, "error": str(e)[:100]}}
+        item = {"url": url, "result": res}
+        fixed = ocr_fixed_url(url, PRED.popular) if from_ocr and res.get("dns_failed") else None
+        if fixed:
+            try:
+                res2 = await asyncio.to_thread(SANDBOX.analyze_url, fixed)
+            except Exception:
+                res2 = {}
+            if res2 and not res2.get("dns_failed") and "error" not in res2:
+                item.update(checked_url=fixed, ocr_fixed=True, result=res2)
+        return item
+
+    return list(await asyncio.gather(*(one(u) for u in urls[:MAX_LINKS])))
+
+
+async def deep_check_urls(urls: list[dict]) -> list[dict]:
+    """Text messages: open every link inside the VM."""
+    return [l["result"] for l in await vm_check_links([u["url"] for u in urls])]
 
 
 def merge_verdict(v: str, sandbox_verdict: str) -> str:
@@ -116,7 +137,7 @@ def render_text_result(r: dict, deep: list[dict]) -> str:
         if d.get("final_url") and d["final_url"] != d.get("url"):
             lines.append(f"   ↪ ends at <code>{esc(d['final_url'][:70])}</code>")
         if d.get("title"):
-            lines.append(f"   page title: “{esc(d['title'][:60])}”")
+            lines.append(f"   page title: “{esc(html.unescape(d['title'])[:60])}”")
         for f in d.get("findings", [])[:5]:
             if f["score"] > 0 or not d.get("findings"):
                 lines.append(f"   • {esc(f['finding'])}")
@@ -305,6 +326,12 @@ async def on_file(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         r = {"error": f"sandbox did not answer ({type(e).__name__})"}
     if "error" not in r:  # add name/caption signals the static analyzer can't see
         extra = lure_findings(name, caption)
+        cap = PRED.analyze_text(caption) if caption else None
+        for res in (await deep_check_urls(cap["urls"]) if cap and cap["urls"] else []):
+            top = "; ".join(f["finding"] for f in res.get("findings", []) if f["score"] > 0)[:120]
+            if res.get("verdict") in (DANGEROUS, SUSPICIOUS):
+                extra.append({"score": 6 if res["verdict"] == DANGEROUS else 3,
+                              "finding": f"caption link opened in the VM: {res.get('url', '')[:50]} — {top}"})
         r["findings"] = sorted(r["findings"] + extra, key=lambda f: -f["score"])
         r["score"] += sum(f["score"] for f in extra)
         r["verdict"] = DANGEROUS if r["score"] >= 6 else SUSPICIOUS if r["score"] >= 3 else "LOW_RISK"
@@ -331,6 +358,26 @@ def render_chat_result(r: dict) -> str:
         lines += ["", f"🕵️ {esc(SCAM_EXPLAIN[r['kind']])}"]
     if r["findings"]:
         lines += ["", "<b>Red flags:</b>"] + [f"• {esc(f['finding'])}" for f in r["findings"][:8]]
+    for l in r.get("links", []):
+        res = l.get("result") or {}
+        url = l.get("checked_url") or l["url"]
+        lines += ["", f"🧪 <b>Sandbox VM opened</b> <code>{esc(url[:70])}</code>"]
+        if l.get("ocr_fixed"):
+            lines.append(f"   ℹ️ the picture showed <code>{esc(l['url'][:60])}</code> — that domain doesn't exist, "
+                         f"so it was a reading error; I checked the real link instead")
+        if res.get("dns_failed"):
+            lines.append("   this domain does not exist (typo, taken down, or unreadable text)")
+            continue
+        if "error" in res:
+            lines.append(f"   could not open it: {esc(str(res['error'])[:80])}")
+            continue
+        if res.get("final_url") and res["final_url"] != url:
+            lines.append(f"   ↪ ends at <code>{esc(res['final_url'][:70])}</code>")
+        if res.get("title"):
+            lines.append(f"   page title: “{esc(html.unescape(res['title'])[:60])}”")
+        for f in [f for f in res.get("findings", []) if f["score"] > 0][:4]:
+            lines.append(f"   • {esc(f['finding'])}")
+        lines.append(f"   sandbox verdict: {ICON.get(res.get('verdict'), '')} {res.get('verdict')}")
     kind_txt = {"group": "group chat", "saved": "Saved Messages", "dm": "private chat"}[chat["chat_type"]]
     lines.append(f"\n🤖 highest AI spam score of a message: <code>{bar(r['spam_prob'])}</code> {r['spam_prob']:.0%}  ({kind_txt})")
     lines += ["", "<b>What I read</b>" + ("" if chat["side_method"] != "unknown" else " (couldn't tell who wrote what)") + ":"]
@@ -358,7 +405,17 @@ async def check_screenshot(msg, data: bytes):
     if "error" in ocr:
         await edit(wait, f"❗ Could not read this picture ({esc(str(ocr['error'])[:80])}). Please send it again.")
         return
-    r = analyze_chat_image(ocr)
+    chat = parse_chat(ocr)
+    urls = chat_urls(chat)
+    links = []
+    if urls:
+        await edit(wait, f"🧪 found {len(urls)} link(s) in the screenshot — opening them inside the sandbox VM…")
+        links = await vm_check_links(urls, from_ocr=True)
+        for l in links:                       # use the corrected link everywhere if OCR misread it
+            if l.get("ocr_fixed"):
+                for m in chat["messages"]:
+                    m["text"] = m["text"].replace(l["url"], l["checked_url"])
+    r = add_link_checks(analyze_chat(chat, PRED), links)
     log.info("screenshot verdict=%s score=%d msgs=%d sides=%s", r["verdict"], r["score"], len(r["chat"]["messages"]), r["chat"]["side_method"])
     await edit(wait, render_chat_result(r))
 
@@ -379,7 +436,7 @@ async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if message_text(msg):                       # caption, e.g. "is this a scam?" — check links in it too
         t = PRED.analyze_text(message_text(msg))
         if t["urls"] or t["verdict"] != SAFE:
-            await reply(msg, render_text_result(t, []))
+            await reply(msg, render_text_result(t, await deep_check_urls(t["urls"])))
 
 
 async def report(update: Update, ctx: ContextTypes.DEFAULT_TYPE):

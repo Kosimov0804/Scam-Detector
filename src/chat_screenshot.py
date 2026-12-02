@@ -282,3 +282,79 @@ def analyze_chat(chat: dict, predictor) -> dict:
     verdict = "DANGEROUS" if score >= 6 else "SUSPICIOUS" if score >= 3 else "SAFE"
     return {"chat": chat, "findings": sorted([f for f in findings if f["score"]], key=lambda f: -f["score"]),
             "kind": kind, "score": score, "verdict": verdict, "spam_prob": max_p}
+
+
+# ---------------------------------------------------------------------------
+# Links inside screenshots
+# ---------------------------------------------------------------------------
+_URL_START = re.compile(r"(?i)(?:https?://|www\.|t\.me/)\S+")
+_URL_CONT = re.compile(r"^[\w\-./?=&%#~+:]+$")
+OCR_CONFUSIONS = [("0", "o"), ("1", "l"), ("rn", "m"), ("vv", "w"), ("5", "s")]
+
+
+def join_split_urls(text: str) -> str:
+    """A long link wraps over several lines in a bubble; OCR returns the pieces separated by spaces.
+    Glue following pieces that look like URL continuation (contain / ? = & or mixed letters+digits)."""
+    toks = text.split(" ")
+    out, i = [], 0
+    while i < len(toks):
+        t = toks[i]
+        if _URL_START.match(t):
+            while i + 1 < len(toks) and _URL_CONT.match(toks[i + 1]) and (
+                    re.search(r"[/?=&%]", toks[i + 1]) or (re.search(r"\d", toks[i + 1]) and re.search(r"[A-Za-z]", toks[i + 1]))
+                    or t.endswith(("-", "/", "=", "&", "?"))):
+                t += toks[i + 1]
+                i += 1
+        out.append(t)
+        i += 1
+    return " ".join(out)
+
+
+def ocr_fixed_url(url: str, popular: dict) -> str | None:
+    """If the link's host looks like an OCR misreading of a popular domain (g00gle -> google),
+    return the corrected link; the caller only uses it when the literal domain does NOT exist."""
+    m = re.match(r"(?i)(https?://)?([^/\s]+)(.*)", url)
+    if not m:
+        return None
+    scheme, host, rest = m.group(1) or "https://", m.group(2).lower(), m.group(3)
+    for a, b in OCR_CONFUSIONS:
+        if a in host:
+            cand = host.replace(a, b)
+            parts = cand.split(".")
+            reg = ".".join(parts[-2:])
+            if cand != host and (reg in popular or cand in popular):
+                return scheme + cand + rest
+    return None
+
+
+def chat_urls(chat: dict) -> list[str]:
+    from .textclean import extract_urls
+    seen = []
+    for m in chat["messages"]:
+        m["text"] = join_split_urls(m["text"])
+        for u in extract_urls(m["text"]):
+            if u not in seen:
+                seen.append(u)
+    return seen
+
+
+def add_link_checks(r: dict, links: list[dict]) -> dict:
+    """Merge sandbox-VM link results into a screenshot verdict."""
+    for l in links:
+        res = l.get("result") or {}
+        url = l.get("checked_url") or l["url"]
+        if "error" in res and not res.get("dns_failed"):
+            continue
+        if res.get("dns_failed"):
+            r["findings"].append({"score": 1, "finding": f"link {url[:60]} points to a domain that does not exist"})
+            continue
+        top = "; ".join(f["finding"] for f in res.get("findings", []) if f["score"] > 0)[:150]
+        if res.get("verdict") == "DANGEROUS":
+            r["findings"].append({"score": 6, "finding": f"sandbox VM opened {url[:60]}: {top}"})
+        elif res.get("verdict") == "SUSPICIOUS":
+            r["findings"].append({"score": 3, "finding": f"sandbox VM opened {url[:60]}: {top}"})
+    r["findings"] = sorted([f for f in r["findings"] if f["score"]], key=lambda f: -f["score"])
+    r["score"] = sum(f["score"] for f in r["findings"])
+    r["verdict"] = "DANGEROUS" if r["score"] >= 6 else "SUSPICIOUS" if r["score"] >= 3 else "SAFE"
+    r["links"] = links
+    return r

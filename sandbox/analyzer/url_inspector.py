@@ -79,8 +79,14 @@ def inspect_url(url: str, timeout: float = 10.0) -> dict:
                 continue
             break
     except requests.RequestException as e:
-        out["error"] = f"{type(e).__name__}: {str(e)[:120]}"
-        add(0, "site did not respond (could be taken down already)")
+        msg = str(e)
+        out["error"] = f"{type(e).__name__}: {msg[:120]}"
+        if any(k in msg for k in ("NameResolutionError", "Failed to resolve", "Name or service not known",
+                                  "nodename nor servname", "No address associated", "getaddrinfo failed")):
+            out["dns_failed"] = True          # the domain does not exist (or OCR misread it)
+            add(0, "this domain does not exist")
+        else:
+            add(0, "site did not respond (could be taken down already)")
         return _finish(out)
     if resp is None:
         return _finish(out)

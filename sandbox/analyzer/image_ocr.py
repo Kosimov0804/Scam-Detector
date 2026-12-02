@@ -63,7 +63,12 @@ def ocr_image(data: bytes) -> dict:
     img.load()
     img = img.convert("RGB")
     scale = 1.0
-    if max(img.size) > MAX_SIDE:
+    if max(img.size) < 1400:
+        # small screenshots (zoomed-out desktop windows) have tiny text: enlarging 2x makes OCR
+        # confuse far fewer characters (google -> g00gle)
+        scale = 2.0
+        img = img.resize((img.width * 2, img.height * 2), Image.LANCZOS)
+    elif max(img.size) > MAX_SIDE:
         scale = MAX_SIDE / max(img.size)
         img = img.resize((int(img.width * scale), int(img.height * scale)))
     arr = np.asarray(img)

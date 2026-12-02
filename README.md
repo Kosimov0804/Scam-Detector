@@ -123,6 +123,7 @@ Early versions flagged normal group chats. We traced every false alarm and fixed
 | Model alone must be ≥ 80 % sure (strict threshold) | two-stage: a medium score (60–80 %) counts only with an independent signal (asks for data, link, bot, file); "tell me the SMS code" is always flagged — no real bank asks for it | Yih et al. 2006 two-stage idea; Central Bank of Uzbekistan warnings |
 | Group screenshots were merged into one "message" (header, pinned bar, names, quotes) | parser keeps only text on message-bubble colours, reads sender names by text colour, scores **each group message separately**, DM-only rules off in groups | — (our design, tested with `tests/eval_screenshots.py`) |
 | OCR dropped Russian lines | PP-OCRv5 *eslav* model reads Latin + Cyrillic | RapidOCR model list |
+| Links in screenshots were only judged by the URL model, and OCR misread `docs.google.com` as `docs.g00gle.com` (looks like a typosquat) | **every link** (text, screenshot, caption; up to 5) is opened in the sandbox VM; small screenshots are enlarged 2× before OCR; split links are re-joined; if the literal domain does not exist but an OCR-corrected one (0→o, 1→l, rn→m) is a popular site, the corrected link is checked — a *registered* look-alike stays flagged | — |
 
 ## Collecting our own data
 
