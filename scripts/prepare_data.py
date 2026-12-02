@@ -1,0 +1,193 @@
+"""
+Step 2 — CLEANING, LABELLING, FORMATTING
+=======================================
+Input : data/raw/*  (from collect_data.py) + data/collected/*.csv (our own data)
+Output: data/processed/text_dataset.csv   text messages  (label 1 = spam/scam)
+        data/processed/url_dataset.csv    URLs           (label 1 = phishing/malware)
+        data/processed/CLEANING_REPORT.md  every step with counts + before/after examples
+
+Pipeline for messages
+  1. load each source, map its labels to 0/1, keep the source name
+  2. clean_text()   (src/textclean.py – the SAME function the bot uses)
+  3. drop empty / 1-word-after-cleaning messages
+  4. resolve label conflicts: same cleaned text labelled both spam and ham -> drop
+  5. de-duplicate ACROSS sources (the Telegram dataset already contains many SMS
+     messages – without this step test messages leak into training!)
+  6. stratified 70/15/15 train/val/test split with a fixed seed
+
+Usage:  python scripts/prepare_data.py
+"""
+import io
+import json
+import pathlib
+import random
+import sys
+import zipfile
+from urllib.parse import urlparse
+
+import numpy as np
+import pandas as pd
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from src.textclean import clean_text  # noqa: E402
+
+RAW, COLLECTED, OUT = ROOT / "data/raw", ROOT / "data/collected", ROOT / "data/processed"
+SEED = 42
+LOG = []
+
+
+def log(s=""):
+    print(s)
+    LOG.append(s)
+
+
+def stratified_split(df, seed=SEED, val=0.15, test=0.15):
+    rng = np.random.default_rng(seed)
+    split = np.empty(len(df), dtype=object)
+    for lab in (0, 1):
+        idx = np.where(df.label.values == lab)[0]
+        rng.shuffle(idx)
+        n_te, n_va = int(len(idx) * test), int(len(idx) * val)
+        split[idx[:n_te]] = "test"
+        split[idx[n_te:n_te + n_va]] = "val"
+        split[idx[n_te + n_va:]] = "train"
+    return split
+
+
+# ---------------------------------------------------------------------------
+def load_messages() -> pd.DataFrame:
+    frames = []
+    tg = pd.read_csv(RAW / "telegram_spam_ham.csv")
+    frames.append(pd.DataFrame({"text_raw": tg.text, "label": (tg.text_type == "spam").astype(int), "source": "telegram_hf"}))
+
+    with zipfile.ZipFile(RAW / "sms_spam.zip") as z:
+        raw = z.read("SMSSpamCollection").decode("utf-8", errors="replace")
+    rows = [l.split("\t", 1) for l in raw.splitlines() if "\t" in l]
+    frames.append(pd.DataFrame({"text_raw": [r[1] for r in rows], "label": [int(r[0] == "spam") for r in rows], "source": "uci_sms"}))
+
+    ru = pd.read_parquet(RAW / "telegram_ru_spam.parquet")
+    frames.append(pd.DataFrame({"text_raw": ru.text, "label": ru.label.astype(int), "source": "telegram_ru"}))
+
+    # No public Uzbek spam dataset exists. Without ANY Uzbek text the model learns
+    # "unfamiliar language => spam". We add a sample of real Uzbek app reviews as
+    # examples of normal (ham) Uzbek text. Uzbek SPAM must come from our own collection.
+    uz = pd.read_parquet(RAW / "uzbek_reviews.parquet")
+    uz = uz[uz.normalized_review_text.str.split().str.len() >= 5].sample(4000, random_state=SEED)
+    frames.append(pd.DataFrame({"text_raw": uz.normalized_review_text, "label": 0, "source": "uzbek_reviews_ham"}))
+
+    # our own collected data (screenshots typed in, forwarded spam, bot /report submissions ...)
+    for f in sorted(COLLECTED.glob("*.csv")):
+        if "TEMPLATE" in f.name:
+            continue
+        c = pd.read_csv(f)
+        if not {"text", "label"} <= set(c.columns):
+            log(f"  ! {f.name}: needs columns text,label – skipped")
+            continue
+        lab = c.label.astype(str).str.lower().map({"spam": 1, "scam": 1, "phishing": 1, "1": 1, "ham": 0, "safe": 0, "0": 0})
+        frames.append(pd.DataFrame({"text_raw": c.text, "label": lab, "source": "collected:" + f.stem}))
+    df = pd.concat(frames, ignore_index=True)
+    df = df[df.label.notna()].copy()
+    df["label"] = df.label.astype(int)
+    df["text_raw"] = df.text_raw.astype(str)
+    return df
+
+
+def build_text_dataset():
+    log("# Cleaning report\n")
+    log("## 1. Messages (spam / scam text)\n")
+    df = load_messages()
+    log("| source | rows | spam | ham |\n|---|---|---|---|")
+    for s, g in df.groupby("source"):
+        log(f"| {s} | {len(g)} | {g.label.sum()} | {(g.label == 0).sum()} |")
+    n0 = len(df)
+
+    df["text"] = df.text_raw.map(clean_text)
+
+    log("\n### Before -> after cleaning (examples)\n")
+    ex = df[df.text_raw.str.contains(r"[A-Z]|http|[^\x00-\x7f]", regex=True)].sample(8, random_state=3)
+    for r in ex.itertuples():
+        log(f"- `{r.text_raw[:110]!r}`\n  -> `{r.text[:110]!r}`")
+
+    df = df[df.text.str.split().str.len() >= 2]
+    log(f"\n- removed empty / single-word messages: {n0 - len(df)}")
+
+    n1 = len(df)
+    conflicts = df.groupby("text").label.nunique()
+    conflicts = set(conflicts[conflicts > 1].index)
+    df = df[~df.text.isin(conflicts)]
+    log(f"- removed messages whose identical text had BOTH labels (label noise): {n1 - len(df)}")
+
+    n2 = len(df)
+    dup_cross = df[df.duplicated("text", keep=False)].groupby("text").source.nunique().gt(1).sum()
+    df = df.drop_duplicates("text", keep="first")
+    log(f"- removed duplicates: {n2 - len(df)}  (of which {dup_cross} texts appeared in more than one source)")
+
+    df = df.reset_index(drop=True)
+    df["split"] = stratified_split(df)
+    log(f"\n**Final: {len(df)} messages, spam rate {df.label.mean():.1%}**\n")
+    log("| split | rows | spam |\n|---|---|---|")
+    for s in ("train", "val", "test"):
+        g = df[df.split == s]
+        log(f"| {s} | {len(g)} | {g.label.sum()} |")
+    df[["text_raw", "text", "label", "source", "split"]].to_csv(OUT / "text_dataset.csv", index=False)
+
+
+# ---------------------------------------------------------------------------
+def normalise_url(u: str) -> str:
+    u = str(u).strip()
+    if not u.lower().startswith(("http://", "https://")):
+        u = "http://" + u
+    return u
+
+
+def build_url_dataset():
+    log("\n## 2. URLs (phishing / malware links)\n")
+    tr = pd.read_parquet(RAW / "phishing_url_train.parquet")[["url", "status"]]
+    te = pd.read_parquet(RAW / "phishing_url_test.parquet")[["url", "status"]]
+    tr["split"], te["split"] = "train", "test"
+    base = pd.concat([tr, te])
+    base = pd.DataFrame({"url": base.url, "label": (base.status == "phishing").astype(int), "source": "phishing_url_hf", "split": base.split})
+    rng = np.random.default_rng(SEED)
+    trn = base.index[base.split == "train"]
+    base.loc[base.split == "train", "split"] = np.where(rng.random(len(trn)) < 0.15, "val", "train")
+
+    # live data collected TODAY (or accumulated snapshots): fresh threats + popular benign sites
+    live = []
+    for f in sorted((RAW / "snapshots").glob("*/openphish_feed.txt")) or [RAW / "openphish_feed.txt"]:
+        if f.exists():
+            live += [(u, 1, "openphish_live") for u in f.read_text().split()]
+    for f in sorted((RAW / "snapshots").glob("*/urlhaus_recent.json")):
+        try:
+            live += [(x["url"], 1, "urlhaus_live") for x in json.loads(f.read_text()).get("urls", [])]
+        except Exception:
+            pass
+    n_bad = len(live)
+    with zipfile.ZipFile(RAW / "tranco_top1m.zip") as z:
+        doms = pd.read_csv(io.BytesIO(z.read(z.namelist()[0])), header=None, nrows=20000)[1].tolist()
+    random.seed(SEED)
+    paths = ["", "", "", "about", "news/2026/11/article-12345", "search?q=telegram", "login", "account/settings", "products/item/88231", "help/faq"]
+    live += [(f"https://{random.choice(['', 'www.'])}{d}/{random.choice(paths)}", 0, "tranco_benign") for d in random.sample(doms, max(n_bad, 300))]
+    live = pd.DataFrame(live, columns=["url", "label", "source"])
+    live["split"] = "live"
+    log(f"- live collection: {n_bad} malicious URLs (OpenPhish/URLhaus) + {(live.label == 0).sum()} benign (Tranco top sites)")
+
+    df = pd.concat([base, live], ignore_index=True)
+    df["url"] = df.url.map(normalise_url)
+    n = len(df)
+    df = df.drop_duplicates("url")
+    log(f"- removed duplicate URLs: {n - len(df)}")
+    log(f"\n**Final: {len(df)} URLs**\n\n| split | rows | malicious |\n|---|---|---|")
+    for s in ("train", "val", "test", "live"):
+        g = df[df.split == s]
+        log(f"| {s} | {len(g)} | {g.label.sum()} |")
+    df.to_csv(OUT / "url_dataset.csv", index=False)
+
+
+if __name__ == "__main__":
+    OUT.mkdir(parents=True, exist_ok=True)
+    COLLECTED.mkdir(parents=True, exist_ok=True)
+    build_text_dataset()
+    build_url_dataset()
+    (OUT / "CLEANING_REPORT.md").write_text("\n".join(LOG) + "\n")
+    print(f"\nwrote {OUT.relative_to(ROOT)}/CLEANING_REPORT.md")

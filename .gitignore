@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+data/raw/
+data/processed/
+sandbox/vm/images/
+sandbox/vm/.token
+*.log
+.ipynb_checkpoints/
+trained_models.zip
+demo_samples/

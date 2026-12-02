@@ -1,0 +1,619 @@
+{
+ "rows": [
+  {
+   "#": 1,
+   "approach": "Majority class baseline",
+   "what_changed": "-",
+   "val_f1": 0.0,
+   "test_acc": 0.7276,
+   "test_precision": 0.0,
+   "test_recall": 0.0,
+   "test_f1": 0.0,
+   "test_auc": 0.5,
+   "test_false_alarm": 0.0,
+   "train_sec": 0.0,
+   "selected": ""
+  },
+  {
+   "#": 2,
+   "approach": "Keyword rules",
+   "what_changed": "hand-written spam words",
+   "val_f1": 0.4078,
+   "test_acc": 0.7357,
+   "test_precision": 0.5241,
+   "test_recall": 0.3221,
+   "test_f1": 0.399,
+   "test_auc": 0.6074,
+   "test_false_alarm": 0.1095,
+   "train_sec": 0.0,
+   "selected": ""
+  },
+  {
+   "#": 3,
+   "approach": "Naive Bayes (own)",
+   "what_changed": "word counts",
+   "val_f1": 0.9168,
+   "test_acc": 0.954,
+   "test_precision": 0.9202,
+   "test_recall": 0.9101,
+   "test_f1": 0.9151,
+   "test_auc": 0.9732,
+   "test_false_alarm": 0.0296,
+   "train_sec": 0.0,
+   "selected": ""
+  },
+  {
+   "#": 4,
+   "approach": "Naive Bayes (own)",
+   "what_changed": "+ char n-grams",
+   "val_f1": 0.9138,
+   "test_acc": 0.9512,
+   "test_precision": 0.918,
+   "test_recall": 0.9013,
+   "test_f1": 0.9096,
+   "test_auc": 0.9573,
+   "test_false_alarm": 0.0301,
+   "train_sec": 0.0,
+   "selected": ""
+  },
+  {
+   "#": 5,
+   "approach": "Logistic regression (own)",
+   "what_changed": "word tf-idf",
+   "val_f1": 0.9586,
+   "test_acc": 0.9791,
+   "test_precision": 0.9795,
+   "test_recall": 0.9429,
+   "test_f1": 0.9608,
+   "test_auc": 0.9966,
+   "test_false_alarm": 0.0074,
+   "train_sec": 1.2,
+   "selected": ""
+  },
+  {
+   "#": 6,
+   "approach": "Logistic regression (own)",
+   "what_changed": "+ char n-grams",
+   "val_f1": 0.9606,
+   "test_acc": 0.9817,
+   "test_precision": 0.9702,
+   "test_recall": 0.9626,
+   "test_f1": 0.9664,
+   "test_auc": 0.9973,
+   "test_false_alarm": 0.0111,
+   "train_sec": 1.5,
+   "selected": ""
+  },
+  {
+   "#": 7,
+   "approach": "Logistic regression (own)",
+   "what_changed": "+ char n-grams + handcrafted",
+   "val_f1": 0.97,
+   "test_acc": 0.9854,
+   "test_precision": 0.976,
+   "test_recall": 0.9704,
+   "test_f1": 0.9732,
+   "test_auc": 0.9974,
+   "test_false_alarm": 0.0089,
+   "train_sec": 1.6,
+   "selected": ""
+  },
+  {
+   "#": 8,
+   "approach": "Logistic regression (own)",
+   "what_changed": "same as 7, no class weights",
+   "val_f1": 0.9674,
+   "test_acc": 0.982,
+   "test_precision": 0.9854,
+   "test_recall": 0.9481,
+   "test_f1": 0.9664,
+   "test_auc": 0.9974,
+   "test_false_alarm": 0.0053,
+   "train_sec": 1.5,
+   "selected": ""
+  },
+  {
+   "#": 9,
+   "approach": "Neural net MLP (own)",
+   "what_changed": "1 hidden layer (64), dropout .3",
+   "val_f1": 0.9723,
+   "test_acc": 0.9861,
+   "test_precision": 0.9795,
+   "test_recall": 0.9694,
+   "test_f1": 0.9744,
+   "test_auc": 0.9981,
+   "test_false_alarm": 0.0076,
+   "train_sec": 34.0,
+   "selected": "\u2714"
+  },
+  {
+   "#": 10,
+   "approach": "Neural net MLP (own)",
+   "what_changed": "2 hidden layers (128,32), dropout .5",
+   "val_f1": 0.969,
+   "test_acc": 0.9851,
+   "test_precision": 0.9691,
+   "test_recall": 0.9766,
+   "test_f1": 0.9728,
+   "test_auc": 0.9978,
+   "test_false_alarm": 0.0117,
+   "train_sec": 55.0,
+   "selected": ""
+  },
+  {
+   "#": 11,
+   "approach": "Neural net MLP (own)",
+   "what_changed": "1 hidden (64), lr 3e-3, no dropout",
+   "val_f1": 0.9693,
+   "test_acc": 0.9857,
+   "test_precision": 0.975,
+   "test_recall": 0.9725,
+   "test_f1": 0.9737,
+   "test_auc": 0.9981,
+   "test_false_alarm": 0.0093,
+   "train_sec": 26.1,
+   "selected": ""
+  },
+  {
+   "#": 12,
+   "approach": "Logistic regression (own)",
+   "what_changed": "DATA: trained on SMS only",
+   "val_f1": 0.3952,
+   "test_acc": 0.7429,
+   "test_precision": 0.55,
+   "test_recall": 0.3086,
+   "test_f1": 0.3953,
+   "test_auc": 0.5724,
+   "test_false_alarm": 0.0945,
+   "train_sec": 0.1,
+   "selected": ""
+  },
+  {
+   "#": 14,
+   "approach": "Logistic regression (own)",
+   "what_changed": "DATA: English sources only",
+   "val_f1": 0.6366,
+   "test_acc": 0.6912,
+   "test_precision": 0.468,
+   "test_recall": 0.9751,
+   "test_f1": 0.6324,
+   "test_auc": 0.9239,
+   "test_false_alarm": 0.415,
+   "train_sec": 0.6,
+   "selected": ""
+  },
+  {
+   "#": 13,
+   "approach": "sklearn LogisticRegression",
+   "what_changed": "REFERENCE ONLY (library)",
+   "val_f1": 0.9661,
+   "test_acc": 0.9844,
+   "test_precision": 0.9734,
+   "test_recall": 0.9694,
+   "test_f1": 0.9714,
+   "test_auc": 0.9966,
+   "test_false_alarm": 0.0099,
+   "train_sec": 3.2,
+   "selected": ""
+  }
+ ],
+ "selected": {
+  "#": 9,
+  "approach": "Neural net MLP (own)",
+  "what_changed": "1 hidden layer (64), dropout .3",
+  "val_f1": 0.9723,
+  "test_acc": 0.9861,
+  "test_precision": 0.9795,
+  "test_recall": 0.9694,
+  "test_f1": 0.9744,
+  "test_auc": 0.9981,
+  "test_false_alarm": 0.0076,
+  "train_sec": 34.0,
+  "selected": "\u2714"
+ },
+ "threshold": 0.46,
+ "final": {
+  "accuracy": 0.9866,
+  "precision": 0.9776,
+  "recall": 0.973,
+  "f1": 0.9753,
+  "roc_auc": 0.9981,
+  "fpr": 0.0084,
+  "tp": 1873,
+  "tn": 5099,
+  "fp": 43,
+  "fn": 52
+ },
+ "curves": {
+  "5 Logistic regression (own)": [
+   {
+    "epoch": 1,
+    "train_loss": 0.46202299112779305,
+    "sec": 0.1,
+    "val_f1": 0.9499736703528173
+   },
+   {
+    "epoch": 2,
+    "train_loss": 0.22304496928222228,
+    "sec": 0.1,
+    "val_f1": 0.9544025157232704
+   },
+   {
+    "epoch": 3,
+    "train_loss": 0.14399172531705784,
+    "sec": 0.1,
+    "val_f1": 0.9562024652504589
+   },
+   {
+    "epoch": 4,
+    "train_loss": 0.10455860395753352,
+    "sec": 0.1,
+    "val_f1": 0.9569779643231899
+   },
+   {
+    "epoch": 5,
+    "train_loss": 0.08130510908575432,
+    "sec": 0.1,
+    "val_f1": 0.9575026232948584
+   },
+   {
+    "epoch": 6,
+    "train_loss": 0.06613910440020634,
+    "sec": 0.1,
+    "val_f1": 0.9582128777923784
+   },
+   {
+    "epoch": 7,
+    "train_loss": 0.05567325979976331,
+    "sec": 0.2,
+    "val_f1": 0.9573684210526315
+   },
+   {
+    "epoch": 8,
+    "train_loss": 0.04811500469971258,
+    "sec": 0.2,
+    "val_f1": 0.9586297760210803
+   }
+  ],
+  "6 Logistic regression (own)": [
+   {
+    "epoch": 1,
+    "train_loss": 0.28441806704267675,
+    "sec": 0.2,
+    "val_f1": 0.9429012345679012
+   },
+   {
+    "epoch": 2,
+    "train_loss": 0.11102030908413354,
+    "sec": 0.2,
+    "val_f1": 0.9513513513513514
+   },
+   {
+    "epoch": 3,
+    "train_loss": 0.0740096997666766,
+    "sec": 0.2,
+    "val_f1": 0.9556014455343315
+   },
+   {
+    "epoch": 4,
+    "train_loss": 0.055520801538984595,
+    "sec": 0.2,
+    "val_f1": 0.9585921325051759
+   },
+   {
+    "epoch": 5,
+    "train_loss": 0.04453362603440719,
+    "sec": 0.2,
+    "val_f1": 0.9605194805194806
+   },
+   {
+    "epoch": 6,
+    "train_loss": 0.03725084323489222,
+    "sec": 0.2,
+    "val_f1": 0.96
+   },
+   {
+    "epoch": 7,
+    "train_loss": 0.032219173324060775,
+    "sec": 0.2,
+    "val_f1": 0.9597088640499091
+   },
+   {
+    "epoch": 8,
+    "train_loss": 0.028633130702380792,
+    "sec": 0.2,
+    "val_f1": 0.960625814863103
+   }
+  ],
+  "7 Logistic regression (own)": [
+   {
+    "epoch": 1,
+    "train_loss": 0.2555120639957749,
+    "sec": 0.2,
+    "val_f1": 0.9512258064516129
+   },
+   {
+    "epoch": 2,
+    "train_loss": 0.09490612398186157,
+    "sec": 0.2,
+    "val_f1": 0.9586990191017036
+   },
+   {
+    "epoch": 3,
+    "train_loss": 0.06370715948078082,
+    "sec": 0.2,
+    "val_f1": 0.9627136198860694
+   },
+   {
+    "epoch": 4,
+    "train_loss": 0.048108227296840035,
+    "sec": 0.2,
+    "val_f1": 0.9645169645169646
+   },
+   {
+    "epoch": 5,
+    "train_loss": 0.03885846990874081,
+    "sec": 0.2,
+    "val_f1": 0.9680768232546068
+   },
+   {
+    "epoch": 6,
+    "train_loss": 0.032688737707160326,
+    "sec": 0.2,
+    "val_f1": 0.9693347193347194
+   },
+   {
+    "epoch": 7,
+    "train_loss": 0.02832440859205687,
+    "sec": 0.2,
+    "val_f1": 0.9685632631852429
+   },
+   {
+    "epoch": 8,
+    "train_loss": 0.025265422375856182,
+    "sec": 0.2,
+    "val_f1": 0.9700286682303884
+   }
+  ],
+  "8 Logistic regression (own)": [
+   {
+    "epoch": 1,
+    "train_loss": 0.2403748363264587,
+    "sec": 0.2,
+    "val_f1": 0.9396297290045613
+   },
+   {
+    "epoch": 2,
+    "train_loss": 0.08671819342154644,
+    "sec": 0.2,
+    "val_f1": 0.9537480063795853
+   },
+   {
+    "epoch": 3,
+    "train_loss": 0.05804948927341874,
+    "sec": 0.2,
+    "val_f1": 0.9600634752710923
+   },
+   {
+    "epoch": 4,
+    "train_loss": 0.0438446622979037,
+    "sec": 0.2,
+    "val_f1": 0.9662625197680548
+   },
+   {
+    "epoch": 5,
+    "train_loss": 0.035487559496577496,
+    "sec": 0.2,
+    "val_f1": 0.9665172686527814
+   },
+   {
+    "epoch": 6,
+    "train_loss": 0.029790416769693528,
+    "sec": 0.2,
+    "val_f1": 0.9670619235836627
+   },
+   {
+    "epoch": 7,
+    "train_loss": 0.025930135311754646,
+    "sec": 0.2,
+    "val_f1": 0.9671139173901605
+   },
+   {
+    "epoch": 8,
+    "train_loss": 0.023225235688180704,
+    "sec": 0.2,
+    "val_f1": 0.9673512374934176
+   }
+  ],
+  "9 Neural net MLP (own)": [
+   {
+    "epoch": 1,
+    "train_loss": 0.22379068465024798,
+    "sec": 5.5,
+    "val_f1": 0.9572428090178803
+   },
+   {
+    "epoch": 2,
+    "train_loss": 0.05310293722425965,
+    "sec": 5.5,
+    "val_f1": 0.9680577022153529
+   },
+   {
+    "epoch": 3,
+    "train_loss": 0.02511836018333448,
+    "sec": 5.5,
+    "val_f1": 0.9699170124481328
+   },
+   {
+    "epoch": 4,
+    "train_loss": 0.0135995589115582,
+    "sec": 5.5,
+    "val_f1": 0.9723382045929019
+   },
+   {
+    "epoch": 5,
+    "train_loss": 0.007968201146258517,
+    "sec": 5.7,
+    "val_f1": 0.9706264621783207
+   },
+   {
+    "epoch": 6,
+    "train_loss": 0.005177649372086141,
+    "sec": 5.5,
+    "val_f1": 0.9700286682303884
+   }
+  ],
+  "10 Neural net MLP (own)": [
+   {
+    "epoch": 1,
+    "train_loss": 0.22438849700465544,
+    "sec": 12.3,
+    "val_f1": 0.9576962283384302
+   },
+   {
+    "epoch": 2,
+    "train_loss": 0.04806910934552629,
+    "sec": 13.2,
+    "val_f1": 0.9689922480620154
+   },
+   {
+    "epoch": 3,
+    "train_loss": 0.01882257274900427,
+    "sec": 13.8,
+    "val_f1": 0.9678910865656306
+   },
+   {
+    "epoch": 4,
+    "train_loss": 0.010612915863737698,
+    "sec": 14.4,
+    "val_f1": 0.9673773439506808
+   }
+  ],
+  "11 Neural net MLP (own)": [
+   {
+    "epoch": 1,
+    "train_loss": 0.12147675399902298,
+    "sec": 5.6,
+    "val_f1": 0.9660493827160493
+   },
+   {
+    "epoch": 2,
+    "train_loss": 0.013867685902885315,
+    "sec": 7.8,
+    "val_f1": 0.9693028095733611
+   },
+   {
+    "epoch": 3,
+    "train_loss": 0.0031840334727757913,
+    "sec": 6.1,
+    "val_f1": 0.9678089304257529
+   },
+   {
+    "epoch": 4,
+    "train_loss": 0.001174688099773848,
+    "sec": 5.9,
+    "val_f1": 0.9689213893967094
+   }
+  ],
+  "12 Logistic regression (own)": [
+   {
+    "epoch": 1,
+    "train_loss": 0.6273565045226848,
+    "sec": 0.0,
+    "val_f1": 0.3934214769429216
+   },
+   {
+    "epoch": 2,
+    "train_loss": 0.44804152681978043,
+    "sec": 0.0,
+    "val_f1": 0.39517749497655724
+   },
+   {
+    "epoch": 3,
+    "train_loss": 0.3287458603564291,
+    "sec": 0.0,
+    "val_f1": 0.38427043808209727
+   },
+   {
+    "epoch": 4,
+    "train_loss": 0.24805504935128347,
+    "sec": 0.0,
+    "val_f1": 0.3728813559322034
+   },
+   {
+    "epoch": 5,
+    "train_loss": 0.19334953029290386,
+    "sec": 0.0,
+    "val_f1": 0.3679482572763205
+   },
+   {
+    "epoch": 6,
+    "train_loss": 0.1565564811427728,
+    "sec": 0.0,
+    "val_f1": 0.36619718309859156
+   },
+   {
+    "epoch": 7,
+    "train_loss": 0.12959118332973746,
+    "sec": 0.0,
+    "val_f1": 0.3629764065335753
+   },
+   {
+    "epoch": 8,
+    "train_loss": 0.1101977909126155,
+    "sec": 0.0,
+    "val_f1": 0.36125273124544793
+   }
+  ],
+  "14 Logistic regression (own)": [
+   {
+    "epoch": 1,
+    "train_loss": 0.40458176543426516,
+    "sec": 0.1,
+    "val_f1": 0.6202090592334495
+   },
+   {
+    "epoch": 2,
+    "train_loss": 0.18293906045532227,
+    "sec": 0.1,
+    "val_f1": 0.626380984265149
+   },
+   {
+    "epoch": 3,
+    "train_loss": 0.12610805577087403,
+    "sec": 0.1,
+    "val_f1": 0.6308702238680357
+   },
+   {
+    "epoch": 4,
+    "train_loss": 0.09628003322982788,
+    "sec": 0.1,
+    "val_f1": 0.6336032388663968
+   },
+   {
+    "epoch": 5,
+    "train_loss": 0.07740425843429566,
+    "sec": 0.1,
+    "val_f1": 0.6346738763095641
+   },
+   {
+    "epoch": 6,
+    "train_loss": 0.06444412718391418,
+    "sec": 0.1,
+    "val_f1": 0.6359790150617702
+   },
+   {
+    "epoch": 7,
+    "train_loss": 0.055102371799468995,
+    "sec": 0.1,
+    "val_f1": 0.6357481381178064
+   },
+   {
+    "epoch": 8,
+    "train_loss": 0.04798439327049255,
+    "sec": 0.1,
+    "val_f1": 0.6365948787519078
+   }
+  ]
+ }
+}

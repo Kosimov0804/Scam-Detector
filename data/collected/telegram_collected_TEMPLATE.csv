@@ -1,0 +1,3 @@
+text,label,source,collected_by,date
+"EXAMPLE ONLY - replace with real messages you received. Format: the message text",spam,telegram_dm,member_name,2026-12-02
+"EXAMPLE ONLY - a normal message from a friend or group",ham,telegram_group,member_name,2026-12-02

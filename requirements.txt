@@ -1,0 +1,17 @@
+# training + inference
+numpy>=2.0
+scipy>=1.13
+pandas>=2.2
+pyarrow>=15
+matplotlib>=3.8
+tabulate>=0.9
+scikit-learn>=1.5        # ONLY used as a reference/sanity check in experiment #13, not in our models
+# telegram bot
+python-telegram-bot>=22.0
+requests>=2.31
+# sandbox analyzer (also installed inside the VM automatically)
+pefile>=2024.8.26
+androguard>=4.1
+# notebook (optional, to run the .ipynb locally)
+notebook
+nbformat
