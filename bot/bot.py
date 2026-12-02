@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "sandbox"))
 
 from telegram import Update  # noqa: E402
 from telegram.constants import ParseMode  # noqa: E402
+from telegram.error import NetworkError, RetryAfter, TimedOut  # noqa: E402
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters  # noqa: E402
 
 from client import SandboxClient  # noqa: E402
@@ -52,8 +53,9 @@ PRED = Predictor()
 SANDBOX = SandboxClient()
 REPORTS = ROOT / "data" / "collected" / "bot_reports.csv"
 MAX_TG_FILE = 20 * 1024 * 1024  # Telegram Bot API download limit
-ICON = {SAFE: "✅", SUSPICIOUS: "⚠️", DANGEROUS: "⛔", "LOW_RISK": "🟢"}
-TITLE = {SAFE: "Looks safe", SUSPICIOUS: "Suspicious", DANGEROUS: "DANGEROUS — do not open", "LOW_RISK": "No threats found"}
+ICON = {SAFE: "✅", SUSPICIOUS: "⚠️", DANGEROUS: "⛔", "LOW_RISK": "🟢", "UNCHECKED": "❔"}
+TITLE = {SAFE: "Looks safe", SUSPICIOUS: "Suspicious", DANGEROUS: "DANGEROUS — do not open", "LOW_RISK": "No threats found",
+         "UNCHECKED": "Could not check the file itself"}
 ADVICE = {
     SAFE: "No spam or scam signs found. Still, never share login codes or card data.",
     SUSPICIOUS: "Be careful: don't open links, don't install anything, don't share codes, phone number or card data.",
@@ -121,23 +123,29 @@ def render_text_result(r: dict, deep: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def human_size(n: int) -> str:
+    return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{max(n // 1024, 1)} KB"
+
+
 def render_file_result(name: str, r: dict) -> str:
     if "error" in r:
-        return f"❗ Could not analyse <b>{esc(name)}</b>: {esc(r['error'])}"
+        return f"❗ Could not analyse <b>{esc(name)}</b>: {esc(r['error'])}. Please try again."
     v = r["verdict"]
     info = r.get("info", {})
     lines = [f"{ICON.get(v, '')} <b>{TITLE.get(v, v)}</b>  (risk score {r['score']})",
-             f"📄 <code>{esc(name)}</code> — {esc(info.get('type', '?')).upper()}, {info.get('size', 0) // 1024} KB",
-             f"🔒 analysed in: {esc(r.get('mode', '?'))}"]
+             f"📄 <code>{esc(name)}</code> — {esc(info.get('type', '?')).upper()}, {human_size(info.get('size', 0))}",
+             f"🔒 checked: {esc(r.get('mode', '?'))}"]
     if info.get("package"):
         lines.append(f"📦 package <code>{esc(info['package'])}</code> “{esc(info.get('app_name') or '')}”")
     if r["findings"]:
         lines += ["", "<b>Findings:</b>"] + [f"• {esc(f['finding'])}" for f in r["findings"][:10]]
-    else:
+    elif v != "UNCHECKED":
         lines += ["", "No dangerous behaviour found by static analysis."]
-    lines += ["", f"<code>sha256 {info.get('sha256', '')[:32]}…</code>",
-              "💡 " + (ADVICE[DANGEROUS] if v == DANGEROUS else ADVICE[SUSPICIOUS] if v == SUSPICIOUS else
-                      "Low risk does not mean 100% safe — only install apps from Google Play / official sites.")]
+    if info.get("sha256"):
+        lines += ["", f"<code>sha256 {info['sha256'][:32]}…</code>"]
+    lines += ["", "💡 " + (ADVICE[DANGEROUS] if v == DANGEROUS else ADVICE[SUSPICIOUS] if v == SUSPICIOUS else
+                          "I couldn't look inside this file. If you don't trust the sender, don't open it." if v == "UNCHECKED" else
+                          "Low risk does not mean 100% safe — only install apps from Google Play / official sites.")]
     return "\n".join(lines)
 
 
@@ -176,40 +184,118 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     log.info("text verdict=%s spam=%.2f urls=%d", r["verdict"], r["spam_prob"], len(r["urls"]))
     wait = None
     if r["urls"] and SANDBOX.mode != "local":
-        wait = await msg.reply_text("🔎 checking the link(s) inside the sandbox VM…")
+        wait = await reply(msg, "🔎 checking the link(s) inside the sandbox VM…")
     deep = await deep_check_urls(r["urls"])
     out = render_text_result(r, deep)
     if wait:
-        await wait.edit_text(out, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+        await edit(wait, out)
     else:
-        await msg.reply_text(out, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
-    # a file + caption: also analyse the caption's text (handled above) — file handled in on_file
+        await reply(msg, out)
+
+
+async def with_retry(make_call, tries: int = 3):
+    """Telegram's API sometimes drops a connection; retry instead of failing the whole check."""
+    for attempt in range(1, tries + 1):
+        try:
+            return await make_call()
+        except RetryAfter as e:
+            await asyncio.sleep(float(getattr(e.retry_after, "total_seconds", lambda: e.retry_after)()) + 0.5)
+        except NetworkError:  # includes TimedOut
+            if attempt == tries:
+                raise
+            await asyncio.sleep(1.5 * attempt)
+
+
+async def reply(msg, text: str):
+    return await with_retry(lambda: msg.reply_text(text, parse_mode=ParseMode.HTML, disable_web_page_preview=True))
+
+
+async def edit(wait, text: str):
+    return await with_retry(lambda: wait.edit_text(text, parse_mode=ParseMode.HTML, disable_web_page_preview=True))
+
+
+# Words in file names / captions used to lure people into installing malware
+LURE_WORDS = ("cheat", "hack", "vzlom", "взлом", "crack", "keygen", "activator", "активатор", "mod menu", "modmenu",
+              "aimbot", "wallhack", "inject", "bypass", "unlock", "free premium", "premium free", "bepul", "бесплатно",
+              "uc ", "_uc_", "uc-", "brutal", "mod apk", "hileli", "hile", "patched", "unlimited")
+EXEC_EXT = (".apk", ".xapk", ".apks", ".exe", ".msi", ".scr", ".bat", ".cmd", ".js", ".jar", ".vbs", ".ps1", ".lnk", ".hta")
+ARCHIVE_EXT = (".zip", ".rar", ".7z")
+DOC_LIKE = ("pdf", "jpg", "jpeg", "png", "doc", "docx", "mp4", "txt", "xlsx")
+
+
+def lure_findings(name: str, caption: str) -> list[dict]:
+    """Signals from the file NAME and the CAPTION (work even when the file itself can't be downloaded)."""
+    out = []
+    low_name = name.lower()
+    hits = sorted({w.strip(" _-") for w in LURE_WORDS if w in low_name})
+    if hits and low_name.endswith(EXEC_EXT + ARCHIVE_EXT):
+        out.append({"score": 3, "finding": f"file name advertises {', '.join(hits)} — cheats/cracks are a common way to spread malware"})
+    if caption:
+        low_cap = caption.lower()
+        cap_hits = sorted({w.strip(" _-") for w in LURE_WORDS if w in low_cap})
+        if cap_hits:
+            out.append({"score": 2, "finding": f"caption promotes {', '.join(cap_hits[:4])}"})
+        t = PRED.analyze_text(caption)
+        if t["verdict"] != SAFE:
+            out.append({"score": 2 if t["verdict"] == SUSPICIOUS else 3,
+                        "finding": f"caption text looks like spam/scam ({t['spam_prob']:.0%} by our AI model)"})
+    return out
+
+
+def metadata_report(doc, caption: str) -> dict:
+    """Verdict for files we cannot download (Telegram bots may only download files up to 20 MB)."""
+    name = doc.file_name or "file"
+    low = name.lower()
+    mime = (doc.mime_type or "").lower()
+    findings = []
+    is_apk = low.endswith((".apk", ".xapk", ".apks")) or "android.package-archive" in mime
+    if is_apk or low.endswith(EXEC_EXT):
+        findings.append({"score": 2, "finding": "this is an installable program — only install apps from Google Play / official sites"})
+    parts = low.split(".")
+    if len(parts) >= 3 and parts[-2] in DOC_LIKE and low.endswith(EXEC_EXT):
+        findings.append({"score": 4, "finding": f"double extension '{name}' hides that this is a program"})
+    if low.endswith(ARCHIVE_EXT):
+        findings.append({"score": 1, "finding": "archive — files inside could not be checked"})
+    findings += lure_findings(name, caption)
+    score = sum(f["score"] for f in findings)
+    verdict = DANGEROUS if score >= 5 else SUSPICIOUS if score >= 2 else "UNCHECKED"
+    return {"verdict": verdict, "score": score, "findings": sorted(findings, key=lambda f: -f["score"]),
+            "info": {"name": name, "size": doc.file_size or 0, "type": "apk" if is_apk else (parts[-1] if len(parts) > 1 else "?")},
+            "mode": "file name + caption only (file is over Telegram's 20 MB bot limit, so it was not downloaded)"}
 
 
 async def on_file(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     msg = update.effective_message
     doc = msg.document
     name = doc.file_name or "file"
+    caption = message_text(msg)
+
     if doc.file_size and doc.file_size > MAX_TG_FILE:
-        await msg.reply_text("⚠️ File is larger than 20 MB (Telegram bot limit) — I can't download it. "
-                             "Treat unknown large .apk/.exe files as dangerous.")
+        await reply(msg, render_file_result(name, metadata_report(doc, caption)))
         return
     if not await asyncio.to_thread(SANDBOX.available):
-        await msg.reply_text("⚠️ Sandbox VM is offline, so I won't touch this file. "
-                             "Admin: run sandbox/vm/start_vm.sh")
+        await reply(msg, "⚠️ Sandbox VM is offline, so I won't touch this file. Admin: run sandbox/vm/start_vm.sh")
         return
-    wait = await msg.reply_text(f"🧪 analysing <code>{esc(name)}</code> inside the sandbox…", parse_mode=ParseMode.HTML)
-    f = await doc.get_file()
-    data = bytes(await f.download_as_bytearray())   # stays in memory, never written to the host disk
+
+    wait = await reply(msg, f"⬇️ downloading <code>{esc(name)}</code> from Telegram…")
+    try:  # stays in memory, never written to the host disk
+        f = await with_retry(lambda: doc.get_file(read_timeout=60))
+        data = bytes(await with_retry(lambda: f.download_as_bytearray(read_timeout=180, connect_timeout=30)))
+    except NetworkError:
+        await edit(wait, f"⚠️ Telegram was too slow sending me <code>{esc(name)}</code>. Please forward it again.")
+        return
+
+    await edit(wait, f"🧪 analysing <code>{esc(name)}</code> inside the sandbox VM…")
     try:
         r = await asyncio.to_thread(SANDBOX.analyze_file, data, name)
     except Exception as e:
-        r = {"error": str(e)[:200]}
-    out = render_file_result(name, r)
-    if message_text(msg):  # caption text: run the message model too
-        t = PRED.analyze_text(message_text(msg))
-        out += f"\n\n📝 Caption: {ICON[t['verdict']]} {t['verdict']} (spam score {t['spam_prob']:.0%})"
-    await wait.edit_text(out, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+        r = {"error": f"sandbox did not answer ({type(e).__name__})"}
+    if "error" not in r:  # add name/caption signals the static analyzer can't see
+        extra = lure_findings(name, caption)
+        r["findings"] = sorted(r["findings"] + extra, key=lambda f: -f["score"])
+        r["score"] += sum(f["score"] for f in extra)
+        r["verdict"] = DANGEROUS if r["score"] >= 6 else SUSPICIOUS if r["score"] >= 3 else "LOW_RISK"
+    await edit(wait, render_file_result(name, r))
 
 
 async def report(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -235,9 +321,19 @@ async def report(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 
 async def on_error(update, ctx: ContextTypes.DEFAULT_TYPE):
-    log.exception("handler error", exc_info=ctx.error)
-    if isinstance(update, Update) and update.effective_message:
-        await update.effective_message.reply_text("😕 Something went wrong while checking this. Please try again.")
+    log.error("handler error: %s", ctx.error, exc_info=ctx.error)
+    if not (isinstance(update, Update) and update.effective_message):
+        return
+    if isinstance(ctx.error, TimedOut):
+        text = "⏳ Telegram took too long to respond. Please forward the message again."
+    elif isinstance(ctx.error, NetworkError):
+        text = "📡 Connection problem between me and Telegram. Please forward the message again in a moment."
+    else:
+        text = "😕 Something went wrong while checking this. Please try again."
+    try:
+        await with_retry(lambda: update.effective_message.reply_text(text))
+    except Exception:
+        pass
 
 
 def main():
@@ -252,7 +348,10 @@ def main():
             ("report", "reply to a message: /report spam or /report ham"),
         ])
 
-    app = Application.builder().token(token).concurrent_updates(True).post_init(post_init).build()
+    app = (Application.builder().token(token).concurrent_updates(True).post_init(post_init)
+           .connect_timeout(20).read_timeout(30).write_timeout(30).pool_timeout(20)
+           .get_updates_read_timeout(40).get_updates_connect_timeout(20)
+           .build())
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", start))
     app.add_handler(CommandHandler("about", about))
