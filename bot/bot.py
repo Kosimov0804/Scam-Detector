@@ -32,7 +32,7 @@ from telegram.error import NetworkError, RetryAfter, TimedOut  # noqa: E402
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters  # noqa: E402
 
 from client import SandboxClient  # noqa: E402
-from src.chat_screenshot import SCAM_EXPLAIN, chat_findings, parse_chat  # noqa: E402
+from src.chat_screenshot import SCAM_EXPLAIN, analyze_chat, parse_chat  # noqa: E402
 from src.predictor import DANGEROUS, ORDER, SAFE, SUSPICIOUS, Predictor  # noqa: E402
 
 
@@ -104,7 +104,8 @@ def render_text_result(r: dict, deep: list[dict]) -> str:
              f"🤖 AI spam score: <code>{bar(r['spam_prob'])}</code> {r['spam_prob']:.0%}"]
     for u in r["urls"][:5]:
         lines.append(f"🔗 <code>{esc(u['url'][:70])}</code>\n    phishing score {u['prob']:.0%}" +
-                     (f" — {esc('; '.join(u['flags'][:3]))}" if u["flags"] else ""))
+                     (f" — ℹ️ {esc(u['note'])}" if u.get("note") else
+                      f" — {esc('; '.join(u['flags'][:3]))}" if u["flags"] else ""))
     if r["reasons"]:
         lines += ["", "<b>Why:</b>"] + [f"• {esc(x)}" for x in r["reasons"][:6]]
     for d in deep:
@@ -315,20 +316,7 @@ MAX_IMAGE = 10 * 1024 * 1024
 
 
 def analyze_chat_image(ocr: dict) -> dict:
-    chat = parse_chat(ocr)
-    findings, kind = chat_findings(chat)
-    their_text = " ".join(m["text"] for m in chat["messages"] if m["side"] == "them")
-    t = PRED.analyze_text(their_text) if their_text else None
-    if t and t["spam_prob"] >= t["text_threshold"]:
-        findings.append({"score": 3, "finding": f"their messages look like spam/scam ({t['spam_prob']:.0%} by our AI model)"})
-    if t:
-        for reason in t["reasons"]:
-            if reason.startswith(("link", "mentions installable", "asks you to open a bot")):
-                findings.append({"score": 3, "finding": reason})
-    score = sum(f["score"] for f in findings)
-    verdict = DANGEROUS if score >= 6 else SUSPICIOUS if score >= 3 else SAFE
-    return {"chat": chat, "findings": sorted(findings, key=lambda f: -f["score"]), "kind": kind,
-            "score": score, "verdict": verdict, "spam_prob": t["spam_prob"] if t else 0.0}
+    return analyze_chat(parse_chat(ocr), PRED)
 
 
 def render_chat_result(r: dict) -> str:
@@ -343,10 +331,11 @@ def render_chat_result(r: dict) -> str:
         lines += ["", f"🕵️ {esc(SCAM_EXPLAIN[r['kind']])}"]
     if r["findings"]:
         lines += ["", "<b>Red flags:</b>"] + [f"• {esc(f['finding'])}" for f in r["findings"][:8]]
-    lines.append(f"\n🤖 AI spam score of their messages: <code>{bar(r['spam_prob'])}</code> {r['spam_prob']:.0%}")
+    kind_txt = {"group": "group chat", "saved": "Saved Messages", "dm": "private chat"}[chat["chat_type"]]
+    lines.append(f"\n🤖 highest AI spam score of a message: <code>{bar(r['spam_prob'])}</code> {r['spam_prob']:.0%}  ({kind_txt})")
     lines += ["", "<b>What I read</b>" + ("" if chat["side_method"] != "unknown" else " (couldn't tell who wrote what)") + ":"]
     for m in chat["messages"][:10]:
-        who = "🧑 you" if m["side"] == "you" else "👤 them"
+        who = "🧑 you" if m["side"] == "you" else f"👤 {esc(m['sender'])}" if m.get("sender") else "👤 them"
         lines.append(f"{who}: <i>{esc(m['text'][:140])}</i>")
     if len(chat["messages"]) > 10:
         lines.append(f"… and {len(chat['messages']) - 10} more")

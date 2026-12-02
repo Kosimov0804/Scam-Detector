@@ -103,11 +103,15 @@ class HashingTfidf:
 # for every data source – see textclean.py)
 # ---------------------------------------------------------------------------
 MONEY = set("free win won winner prize cash money bonus reward gift earn profit invest investment crypto bitcoin btc usdt "
-            "loan credit income dollar dollars usd payment pay paid bank card $ rs sum pul yutuq bepul sovga "
+            "loan credit income dollar dollars usd payment pay paid bank card $ rs sum pul yutuq bepul sovga sovgani yutdingiz "
+            "yutib tabriklaymiz kompensatsiya kredit nasiya daromad foyda mukofot bonusi pulingiz "
+            "выиграли подарок компенсация выплата кредит "
             "деньги бесплатно выигрыш приз бонус заработок доход крипта".split())
 URGENT = set("urgent now today immediately hurry limited expire expires expired last final act claim verify "
-             "confirm suspended blocked click call txt text reply srochno tezda срочно немедленно подтвердите".split())
-ASK = set("password code otp pin login account verify phone number passport card cvv sms parol kod "
+             "confirm suspended blocked click call txt text reply srochno tezda срочно немедленно подтвердите "
+             "zudlik shoshiling bloklandi bloklanadi diqqat oxirgi faqat bugun cheklangan блокирована".split())
+ASK = set("password code otp pin login account verify phone number passport card cvv sms parol kod kodni "
+          "raqamingizni telefon karta kartangiz pasport royxatdan tasdiqlang lichka lichkaga "
           "пароль код номер карта".split())
 TELEGRAM = set("bot channel subscribe join dm admin telegram premium stars airdrop".split())
 HANDCRAFTED_NAMES = ["log_len", "n_tokens_log", "digit_ratio", "n_url", "n_mention", "money_words",

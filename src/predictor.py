@@ -6,6 +6,7 @@ verdict that the bot can show:  SAFE / SUSPICIOUS / DANGEROUS + reasons.
     p = Predictor()
     p.analyze_text("Congratulations! claim your bonus at http://bonus-uz.xyz/app.apk")
 """
+import gzip
 import pathlib
 
 import numpy as np
@@ -14,12 +15,40 @@ import scipy.sparse as sp
 from .features import HashingTfidf, handcrafted
 from .models import load_model
 from .textclean import clean_text, extract_bot_mentions, extract_risky_files, extract_urls
-from .url_features import char_ngrams, explain, lexical_matrix
+from .url_features import FREE_HOSTING, SHORTENERS, char_ngrams, explain, lexical_matrix, parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MODELS = ROOT / "models"
 
 SAFE, SUSPICIOUS, DANGEROUS = "SAFE", "SUSPICIOUS", "DANGEROUS"
+import re as _re
+ASK_RE = _re.compile(r"(?i)(telefon raqam|raqamingiz|phone number|your number|номер телефона|\bkod\w*|\bcode\b|\botp\b|parol|password|пароль|"
+                     r"\bкод\w*|kartangiz|karta raqam|card number|cvv|номер карты|pasport|passport|паспорт|"
+                     r"botga kir|bot(?:ga)? (?:yoz|o'?t)|ro['ʻ’]?yxatdan o['ʻ’]?t|register now|перейдите|lichka)")
+CODE_ASK_RE = _re.compile(
+    # Uzbek: "kodni ayting / yuboring", "kelgan kodni yozing", "parolingizni bering"
+    r"(?i)(?:\bkod(?:ni|ingizni|larni)\b|sms[- ]?kod\w*|parol\w*ni|cvv\w*)[^.!?\n]{0,40}?\b(?:ayt|yubor|yoz|kirit|ber|jo['ʻ’]?nat)\w*"
+    # English: "tell me the code", "send us your OTP", "give me the 6-digit code"
+    r"|(?i:\b(?:tell|send|give|share|read|forward)\s+(?:me|us|it to me)\s+(?:the\s+|your\s+)?(?:\d[- ]?digit\s+)?"
+    r"(?:sms\s+|verification\s+|security\s+|login\s+)?(?:code|otp|password|pin|cvv))"
+    # Russian: "скажите код", "продиктуйте код из смс", "назовите пароль"
+    r"|(?i:\b(?:скажите|скажи|сообщите|назовите|продиктуйте|отправьте|пришлите|перешлите)\s+(?:\w+\s+){0,2}?(?:код|пароль|cvv))"
+    r"|(?i:\b(?:код|пароль)\s+из\s+смс)")
+IMPERSONATE_RE = _re.compile(r"(?i)(bank\w*\s+xodim|xodimi\w*|bank employee|security (?:team|service)|"
+                             r"служб\w* безопасности|сотрудник\w* банка|markaziy bank|central bank|police|politsiya|полици)")
+
+# Reputation layer (after research: precision first, popularity as a signal, never trust whole
+# shared-hosting platforms — phishing lives on their sub-paths/sub-domains)
+FORM_SERVICES = {"forms.gle": "Google Form", "docs.google.com": "Google Docs/Forms", "forms.office.com": "Microsoft Form",
+                 "forms.yandex.ru": "Yandex Form", "typeform.com": "Typeform"}
+TWO_LEVEL = {"co.uk", "com.au", "co.jp", "com.tr", "com.br", "co.in", "com.uz", "org.uz", "gov.uz", "edu.uz", "co.kr"}
+
+
+def registered_domain(host: str) -> str:
+    parts = host.lower().strip(".").split(".")
+    if len(parts) >= 3 and ".".join(parts[-2:]) in TWO_LEVEL:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
 ORDER = {SAFE: 0, SUSPICIOUS: 1, DANGEROUS: 2}
 
 
@@ -38,6 +67,11 @@ class Predictor:
         s = np.load(models_dir / "url_scaler.npz")
         self.u_mu, self.u_sd = s["mu"], s["sd"]
         self.url_thr = float(self.url_meta["threshold"])
+        rep_file = models_dir / "popular_domains.txt.gz"
+        self.popular = {}
+        if rep_file.exists():
+            with gzip.open(rep_file, "rt") as f:
+                self.popular = {d.strip(): i + 1 for i, d in enumerate(f) if d.strip()}
         self.u_w = float(self.url_meta.get("lexical_weight", 0.3))
 
     # ------------------------------------------------------------------
@@ -55,14 +89,35 @@ class Predictor:
         X = sp.hstack([char_ngrams(urls), sp.csr_matrix(L.astype(np.float32))], format="csr", dtype=np.float32)
         return [float(p) for p in self.url_model.predict_proba(X)]
 
+    def url_reputation(self, url: str, prob: float):
+        """Returns (adjusted probability, note or None)."""
+        _, p, host = parse(url)
+        reg = registered_domain(host)
+        flags = explain(url)
+        risky = any("executable" in f or "IP address" in f or "'@'" in f for f in flags)
+        if risky:
+            return prob, None
+        for dom, label in FORM_SERVICES.items():
+            if host == dom or host.endswith("." + dom):
+                return min(prob, 0.35), f"{label} link — fine for surveys, but never type passwords, card numbers or SMS codes into it"
+        if any(h in host for h in FREE_HOSTING) or reg in SHORTENERS or host in SHORTENERS:
+            return prob, None             # anyone can publish there: keep the model's judgement
+        rank = self.popular.get(reg) or self.popular.get(host)
+        if rank:
+            return min(prob, 0.25), f"popular site (top {rank:,} worldwide)"
+        return prob, None
+
     # ------------------------------------------------------------------
     def analyze_text(self, raw: str) -> dict:
         raw = raw or ""
         words = len(clean_text(raw).split())
         p_text = self.text_prob(raw) if words >= 2 else 0.0
         urls = extract_urls(raw)
-        url_res = [{"url": u, "prob": p, "flags": explain(u), "malicious": p >= self.url_thr}
-                   for u, p in zip(urls, self.url_probs(urls))]
+        url_res = []
+        for u, p in zip(urls, self.url_probs(urls)):
+            p_adj, note = self.url_reputation(u, p)
+            url_res.append({"url": u, "prob": p_adj, "model_prob": p, "note": note, "flags": explain(u),
+                            "malicious": p_adj >= self.url_thr})
         bots = extract_bot_mentions(raw) + [u["url"].rsplit("/", 1)[-1].split("?")[0].lower()
                                              for u in url_res if "opens a Telegram BOT" in " ".join(u["flags"])]
         files = extract_risky_files(raw)
@@ -77,6 +132,20 @@ class Predictor:
         if p_text >= self.text_thr:
             raise_to(SUSPICIOUS)
             reasons.append(f"text looks like spam/scam ({p_text:.0%} by our AI model)")
+        code_ask = CODE_ASK_RE.search(raw)
+        if code_ask:
+            # rule, independent of the model: legitimate banks/services NEVER ask you to tell an SMS code,
+            # password or CVV (Central Bank of Uzbekistan / bank warnings)
+            raise_to(DANGEROUS if IMPERSONATE_RE.search(raw) or p_text >= 0.6 else SUSPICIOUS)
+            reasons.append("asks you to tell/send a code, password or CVV — no real bank or service ever asks for this")
+        if p_text >= self.text_thr:
+            pass
+        elif p_text >= 0.6 and (urls or bots or files or ASK_RE.search(raw)):
+            # two-stage idea: the model alone must be very sure (<=1 % false alarms); a medium score
+            # counts only together with an independent signal (asks for data, link, bot, file)
+            raise_to(SUSPICIOUS)
+            what = "asks for personal data / codes" if ASK_RE.search(raw) else "contains a link, bot or file"
+            reasons.append(f"text looks somewhat like spam ({p_text:.0%}) and {what}")
         for u in url_res:
             if u["prob"] >= max(0.85, self.url_thr):
                 raise_to(DANGEROUS)

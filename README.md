@@ -81,6 +81,7 @@ Quick check without Telegram: `.venv/bin/python -m src.predictor "your message h
 | `scripts/train_text.py`, `train_url.py` | experiments, model selection, saved models, plots → `results/` | team |
 | `src/predictor.py` | loads saved models, combines model scores + rules into a verdict | team |
 | `bot/bot.py` | Telegram bot (UI), `/report` collects new labelled data | team |
+| `tests/eval_screenshots.py` | screenshot regression test (expected verdicts in `tests/screenshots/expected.json`; the screenshots themselves are private and not in the repo) | team |
 | `src/chat_screenshot.py` | rebuilds a conversation from a **chat screenshot** (who wrote what via position / bubble colour) + chat scam patterns (wrong-number opener, fake identity, pivot to investment…) | team |
 | `sandbox/analyzer/image_ocr.py` | screenshot OCR inside the VM (RapidOCR engine) + bubble-colour sampling | team (OCR engine reused) |
 | `sandbox/analyzer/` | static file analyzer, URL inspector, HTTP API (runs in VM) | team |
@@ -91,21 +92,37 @@ Quick check without Telegram: `.venv/bin/python -m src.predictor "your message h
 
 Full tables: `results/text_experiments.md` and `results/url_experiments.md` (regenerated on every training run).
 
-**Key results (run of 2026-12-02, test set = 9,559 messages, templates never seen in training)**
+**Key results (run of 2026-12-02; test set = 10,870 messages; templates/posts never seen in training)**
 
-| | Selected model | Test F1 | Other |
-|---|---|---|---|
-| Messages (63,721 msgs: EN + RU + UZ) | own MLP, 2 hidden layers (128, 32), dropout 0.5 | **0.979** | AUC 0.998, false alarms 1.7%; sklearn reference 0.975 |
-| Links (12,029 URLs) | own MLP + live URLs we collected | **0.938** | on fresh live phishing: F1 **0.95** (0.84 without our live data) |
+| | Selected model | Result |
+|---|---|---|
+| Messages (72k msgs: EN + RU + UZ Latin/Cyrillic) | own MLP, 2 hidden layers (128, 32), dropout 0.5; threshold = ≤ 1 % false alarms on validation | model: precision **0.987**, recall 0.962, F1 0.974, false alarms **0.86 %** |
+| Whole bot (model + reputation + rules) | — | false alarms **0.80 %**, spam caught **97.2 %**; unseen Uzbek scam templates **201/202** |
+| Links (12,029 URLs) | own MLP + live URLs we collected + reputation layer | F1 **0.94**; fresh live phishing F1 **0.95** |
+| Chat screenshots (`tests/eval_screenshots.py`) | parser + per-message scoring | **5/5** (before the fixes: 3/5, both safe group chats were false alarms) |
 
-Data experiments (same test set): SMS data only gives F1 0.72, English data only 0.80, and everything except the
-smishing + Uzbek files 0.91, so each data addition clearly helps. Held-out Uzbek scam templates: 164/164 caught.
-Adding the Russian and Uzbek data also fixed a real bug: before, any Russian text was flagged as spam.
+Data experiments (same test set): SMS data only F1 0.72 · English only 0.86 · without the smishing + Uzbek scam files 0.91 ·
+without normal Uzbek Telegram text 0.97 (but then normal Uzbek messages get flagged). Adding the Russian and Uzbek data
+also fixed a real bug: before, any Russian text was flagged as spam.
 - **Message model:** majority baseline, keyword rules, Naive Bayes (2 feature sets), Logistic Regression
   (4 variants), MLP (3 architectures), a **data-version** experiment (SMS-only data, and English-only data, vs. the full multilingual data), and sklearn
   as a reference check of our implementation.
 - **URL model:** majority baseline, red-flag rules, Naive Bayes, Logistic Regression (3 feature sets), MLP (2 architectures),
   and a **data-version** experiment that adds the phishing URLs we collected live and evaluates on held-out live URLs.
+
+## Reducing false alarms (what we changed and why)
+
+Early versions flagged normal group chats. We traced every false alarm and fixed the cause, guided by the literature:
+
+| Problem we saw | Fix | Basis |
+|---|---|---|
+| Spam filters are judged by false alarms, but we picked the best-F1 threshold | threshold = lowest value that flags **≤ 1 % of normal validation messages** | Yih, Goodman & Hulten, *Learning at Low False Positive Rates*, CEAS 2006; Blanzieri & Bryl, *ML for e-mail spam filtering* (1 % FPR requirement) |
+| Every Google-Forms link in the URL data was phishing → `forms.gle` scored 99 % | reputation layer: popular domains (Tranco top 100k) are capped; form services get an info note; **free hosting (pages.dev, vercel…) is never trusted** because abuse sits on their sub-paths | PhreshPhish (2025): precision first; CNSM 2024 *Spotting the Hook*: domain-level labels on shared hosting cause false positives |
+| No normal Uzbek Telegram text → Uzbek ≈ spam | +7k Uzbek Telegram-channel snippets (UzCrawl) and +1.8k Uzbek customer-support turns about cards/banks/delivery (hard negatives) | "hard ham": legitimate messages on scam topics |
+| Uzbek written 6 ways (o' o‘ oʻ o’ …) and in two scripts | apostrophes normalised; training Uzbek scams **and** the same number of normal Uzbek messages also added in Cyrillic (train split only) | data augmentation |
+| Model alone must be ≥ 80 % sure (strict threshold) | two-stage: a medium score (60–80 %) counts only with an independent signal (asks for data, link, bot, file); "tell me the SMS code" is always flagged — no real bank asks for it | Yih et al. 2006 two-stage idea; Central Bank of Uzbekistan warnings |
+| Group screenshots were merged into one "message" (header, pinned bar, names, quotes) | parser keeps only text on message-bubble colours, reads sender names by text colour, scores **each group message separately**, DM-only rules off in groups | — (our design, tested with `tests/eval_screenshots.py`) |
+| OCR dropped Russian lines | PP-OCRv5 *eslav* model reads Latin + Cyrillic | RapidOCR model list |
 
 ## Collecting our own data
 
@@ -123,6 +140,8 @@ Adding the Russian and Uzbek data also fixed a real bug: before, any Russian tex
 | [risqaliyevds/uzbek-sentiment-analysis](https://huggingface.co/datasets/risqaliyevds/uzbek-sentiment-analysis) | 4,000 **Uzbek** app reviews, used only as normal (ham) Uzbek text | MIT |
 | IMC25 Smishing Dataset (Agarwal et al. 2025) + spam-and-marketing-sms (S. Chua), via `data/external/real_spam.csv` | 15,364 real English smishing SMS (bank, delivery, government…) — spam only | research dataset, licence to be confirmed; file not in this repo |
 | `data/external/uz_spam_synthetic.csv` (found online by the team) | 1,500 **synthetic** Uzbek Telegram scam messages from 36 templates — spam only | origin/licence to be confirmed; file not in this repo |
+| [tahrirchi/uz-crawl](https://huggingface.co/datasets/tahrirchi/uz-crawl) (`telegram_blogs`) | ~7k snippets of Uzbek Telegram channel posts as normal text | Apache-2.0 |
+| [AsrorAsr/uzbek-customer-support-dialogs](https://huggingface.co/datasets/AsrorAsr/uzbek-customer-support-dialogs) | 1.8k Uzbek support turns (cards, refunds, delivery) as normal text | Apache-2.0 |
 | [UCI SMS Spam Collection](https://archive.ics.uci.edu/dataset/228/sms+spam+collection) | message training data | CC BY 4.0 |
 | [pirocheto/phishing-url](https://huggingface.co/datasets/pirocheto/phishing-url) (Hannousse & Yahiouche 2021) | URL training data | see dataset card |
 | [OpenPhish community feed](https://openphish.com/), optional [URLhaus](https://urlhaus.abuse.ch/) | live malicious URLs | free community feeds |

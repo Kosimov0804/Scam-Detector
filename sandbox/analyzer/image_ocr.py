@@ -6,7 +6,9 @@ Returns every text line with its position and the colour of the bubble behind
 it. The bot (src/chat_screenshot.py) then rebuilds the conversation from this:
 position + bubble colour tell "their" messages from "yours".
 
-OCR engine: RapidOCR (PaddleOCR PP-OCR models on onnxruntime) — reused, not ours.
+OCR engine: RapidOCR (PaddleOCR PP-OCRv5 models on onnxruntime) — reused, not ours.
+We use the PP-OCRv5 "eslav" recognition model: it reads Latin (English, Uzbek
+Latin with o'/g') AND Cyrillic (Russian, Uzbek Cyrillic) in one pass.
 """
 import io
 
@@ -23,8 +25,9 @@ def _engine():
     if _ENGINE is None:
         import logging
         logging.getLogger("RapidOCR").setLevel(logging.ERROR)
-        from rapidocr import RapidOCR
-        _ENGINE = RapidOCR()
+        from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR
+        _ENGINE = RapidOCR(params={"Rec.lang_type": LangRec.ESLAV, "Rec.ocr_version": OCRVersion.PPOCRV5,
+                                   "Rec.model_type": ModelType.MOBILE})
     return _ENGINE
 
 
@@ -44,6 +47,17 @@ def _bubble_colour(arr: np.ndarray, x0: int, y0: int, x1: int, y1: int) -> list[
     return [int(v) for v in sel.mean(0)]
 
 
+def _text_colour(arr: np.ndarray, x0: int, y0: int, x1: int, y1: int, bg: list[int]) -> list[int]:
+    """Average colour of the pixels that clearly differ from the bubble = the text colour
+    (sender names and links are coloured, normal message text is white/black)."""
+    box = arr[y0:y1 + 1, x0:x1 + 1].reshape(-1, 3).astype(np.int32)
+    if len(box) == 0:
+        return list(bg)
+    d = np.abs(box - np.array(bg)).sum(1)
+    ink = box[d > max(60, np.percentile(d, 80))]
+    return [int(v) for v in ink.mean(0)] if len(ink) else list(bg)
+
+
 def ocr_image(data: bytes) -> dict:
     img = Image.open(io.BytesIO(data))
     img.load()
@@ -59,8 +73,9 @@ def ocr_image(data: bytes) -> dict:
         for box, txt, sc in zip(res.boxes, res.txts, res.scores):
             xs, ys = [p[0] for p in box], [p[1] for p in box]
             x0, y0, x1, y1 = int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))
+            bg = _bubble_colour(arr, x0, y0, x1, y1)
             lines.append({"text": str(txt), "score": round(float(sc), 3), "box": [x0, y0, x1, y1],
-                          "bg": _bubble_colour(arr, x0, y0, x1, y1)})
+                          "bg": bg, "fg": _text_colour(arr, x0, y0, x1, y1, bg)})
     return {"width": arr.shape[1], "height": arr.shape[0], "lines": lines}
 
 

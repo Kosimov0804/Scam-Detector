@@ -33,6 +33,9 @@ Commit regularly from **each member's own GitHub account**; the graders look at 
    - Uzbek synthetic spam comes from only 36 templates → split by template so the test only has unseen templates.
    - Anonymised datasets use tags like `<PHONE>` → mapped to the same tokens as real numbers so tags aren't a spam signal.
    - Smishing data is all spam → legitimate delivery/bank notices get flagged; need to collect real ones as ham.
+   - **False alarms on our own safe group chats** (screenshots): traced to (1) parser merging header/pinned/names/quotes,
+     (2) Google-Forms links all labelled phishing in the URL data, (3) no normal Uzbek text, (4) best-F1 threshold.
+     Fixed each (README "Reducing false alarms"), measured with `tests/eval_screenshots.py`: 3/5 → 5/5 correct (both safe groups were false alarms before).
 6. **Experiments & results**: tables in `results/text_experiments.md` and `results/url_experiments.md`, plots `results/*.png`.
 7. **Live demo** (switch to Telegram):
    1. normal message → ✅

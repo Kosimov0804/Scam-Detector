@@ -18,6 +18,8 @@ Steps
   5. leet-speak de-obfuscation inside words: "fr33" -> "free", "m0ney" -> "money"
   6. drop punctuation, keep letters/digits of ANY script (Latin, Cyrillic, ...)
   7. collapse whitespace
+  (6b) apostrophes inside words are removed: Uzbek writes o'/g' as o', o‘, oʻ, o’ or
+       leaves them out ("royxatdan"), so "ro'yxatdan" and "royxatdan" become one word
 
   Anonymised datasets use tags such as <URL>, <PHONE>, <HANDLE>. They are mapped
   to the SAME tokens real links / phone numbers / usernames get ("url", "phone",
@@ -41,6 +43,7 @@ LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t"
 LEET_WORD_RE = re.compile(r"\b(?=\w*[a-z])(?=\w*[013457])[a-z013457]{3,}\b")
 NON_WORD_RE = re.compile(r"[^\w\s]|_", re.UNICODE)
 SPACE_RE = re.compile(r"\s+")
+APOSTROPHE_RE = re.compile(r"(?<=\w)['ʻʼ’‘`´](?=\w)")   # Uzbek o' g' and the tutuq belgisi are written 6 different ways
 PLACEHOLDERS = [(re.compile(r"<\s*(?:url|link)\s*>", re.I), " url "), (re.compile(r"<\s*email\s*>", re.I), " email "),
                 (re.compile(r"<\s*(?:handle|user(?:name)?|mention)\s*>", re.I), " mention "),
                 (re.compile(r"<\s*phone(?:_?number)?\s*>", re.I), " phone "),
@@ -77,6 +80,7 @@ def clean_text(text) -> str:
     text = MENTION_RE.sub(" mention ", text)
     text = INWORD_SYMBOL_RE.sub(lambda m: m.group(0).translate(LEET), text)
     text = LEET_WORD_RE.sub(_deleet, text)
+    text = APOSTROPHE_RE.sub("", text)
     text = NON_WORD_RE.sub(" ", text)
     return SPACE_RE.sub(" ", text).strip()
 

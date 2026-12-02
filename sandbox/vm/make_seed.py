@@ -85,6 +85,8 @@ write_files:
 runcmd:
   - python3 -m venv /opt/sandbox/venv
   - /opt/sandbox/venv/bin/pip install --no-cache-dir requests pefile androguard pillow numpy rapidocr onnxruntime
+  - mkdir -p /mnt/seed && mount -o ro LABEL=cidata /mnt/seed && cp /mnt/seed/models/*.onnx /opt/sandbox/venv/lib/python3*/site-packages/rapidocr/models/ ; umount /mnt/seed
+  - cd /opt/sandbox && /opt/sandbox/venv/bin/python -c "import image_ocr; image_ocr._engine(); print('OCR_READY')" > /dev/ttyS0 2>&1
   - chown -R root:root /opt/sandbox && chmod -R a+rX /opt/sandbox
   - systemctl enable nftables && systemctl restart nftables
   - systemctl daemon-reload && systemctl enable sandbox.service

@@ -31,7 +31,16 @@ else TOKEN="$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32
 echo -n "$TOKEN" > .token
 chmod 600 .token
 python3 make_seed.py images/seed "$TOKEN"
-xorriso -as mkisofs -quiet -output images/seed.iso -volid cidata -joliet -rock images/seed/user-data images/seed/meta-data
+# OCR recognition model (PP-OCRv5 eslav: Latin + Cyrillic) goes on the seed disk, so the VM needs no model download
+OCR_MODEL="$(ls ../../.venv/lib/python3*/site-packages/rapidocr/models/eslav_PP-OCRv5_rec_mobile.onnx 2>/dev/null | head -1)"
+if [ -z "$OCR_MODEL" ]; then
+  echo "downloading OCR model once on the host..."
+  (cd ../.. && .venv/bin/python -c "import sys; sys.path.insert(0,'sandbox/analyzer'); import image_ocr; image_ocr._engine()")
+  OCR_MODEL="$(ls ../../.venv/lib/python3*/site-packages/rapidocr/models/eslav_PP-OCRv5_rec_mobile.onnx | head -1)"
+fi
+mkdir -p images/seed/models && cp "$OCR_MODEL" images/seed/models/
+xorriso -as mkisofs -quiet -output images/seed.iso -volid cidata -joliet -rock images/seed/user-data images/seed/meta-data \
+  -graft-points models/=images/seed/models/
 
 echo "[4/4] first boot: installing analyzer inside the VM (it powers off when done, up to ~10 min)..."
 ACCEL="-enable-kvm -cpu host"; [ -w /dev/kvm ] || ACCEL=""
@@ -42,6 +51,7 @@ timeout 1200 qemu-system-x86_64 $ACCEL -m 2048 -smp 2 -nographic \
   -serial file:images/provision.log -monitor none || true
 
 if grep -q SANDBOX_SETUP_DONE images/provision.log; then
+  grep -aq OCR_READY images/provision.log && echo "✅ screenshot OCR installed" || echo "⚠️  screenshot OCR not confirmed – see images/provision.log"
   echo "✅ sandbox VM ready. Start it with: sandbox/vm/start_vm.sh"
 else
   echo "❌ provisioning did not finish – see sandbox/vm/images/provision.log"; exit 1

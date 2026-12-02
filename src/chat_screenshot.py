@@ -1,108 +1,159 @@
 """
 Chat-screenshot analysis (written by the team).
 
-Input : OCR result from the sandbox VM  {"width", "height", "lines": [{text, box, bg}]}
-Steps : 1. drop UI text (timestamps, dates, "last seen", "Write a message", avatar initials)
-        2. decide for every line who wrote it:
-           - layouts with bubbles on both sides  -> position (right = you)
-           - one-column layouts (Telegram Desktop) -> bubble colour: Telegram tints YOUR
-             bubbles (blue in dark theme, green in light theme); theirs are neutral
-        3. merge lines into messages, read the contact name from the header
-        4. score THEIR messages with our text model + conversation-level scam patterns
-           (wrong-number opener, stranger from abroad, name mismatch, pivot to
-           tourism/business/crypto, "my friend gave me your number", requests for codes...)
+Input : OCR result from the sandbox VM  {"width", "height", "lines": [{text, box, bg, fg, score}]}
 
-The chat patterns are hand-written rules; they complement the ML model, which only
-sees single messages and can't notice e.g. that the account name and the name the
-person introduces themselves with don't match.
+1. HEADER   the line above "last seen / online / N members" is the chat name;
+            "N members / subscribers" means a GROUP or channel.
+2. BUBBLES  timestamps sit inside message bubbles, so the background colours behind
+            timestamps are the bubble colours. Only lines on a bubble colour are
+            message text. This drops headers, pinned bars, date chips, avatars,
+            quoted replies (they have their own tinted box) and text inside photos.
+3. NAMES    in groups the sender's name is the first line of a bubble, written in
+            a COLOURED font (message text is white/black) -> stored as the sender.
+4. SIDES    bubbles on both sides -> position (right = you); one-column layouts
+            (Telegram Desktop) -> the tinted bubble colour (blue/green) is yours.
+5. ANALYSIS (analyze_chat) — private chats: conversation patterns (wrong-number
+            opener, fake identity...) + our text model; GROUPS: every message is
+            scored on its own (a group is many people, merging them is wrong), and
+            DM-only patterns are switched off.
 """
 import re
 
-TIME_RE = re.compile(r"^\s*(?:edited\s+)?\d{1,2}[:.]\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?\s*$")
-TRAIL_TIME_RE = re.compile(r"\s+(?:edited\s+)?\d{1,2}[:.]\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?\s*$")
+TIME_RE = re.compile(r"^\s*(?:edited\s+|изменено\s+|tahrirlangan\s+)?(?:[\d.,]+[KkMm]?\s*)?\d{1,2}[:.]\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?\s*$")
+TRAIL_TIME_RE = re.compile(r"\s+(?:edited\s+)?(?:\d+\s+)?\d{1,2}[:.]\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?\s*$")
 MONTHS = ("january|february|march|april|may|june|july|august|september|october|november|december|"
           "yanvar|fevral|mart|aprel|iyun|iyul|avgust|sentabr|oktabr|noyabr|dekabr|"
           "январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр")
 DATE_RE = re.compile(rf"^\s*(?:today|yesterday|bugun|kecha|сегодня|вчера|\d{{1,2}}\s*(?:{MONTHS})\w*|(?:{MONTHS})\w*\s*\d{{1,2}})(?:,?\s*\d{{4}})?\s*$", re.I)
-UI_RE = re.compile(r"^\s*(?:write a message|message|broadcast|xabar(?:\s+yozing)?|сообщение|написать сообщение|"
+UI_RE = re.compile(r"^\s*(?:.{0,3}translate to \w+|write a message\W*|message|broadcast|xabar(?:\s+yozing)?|сообщение|написать сообщение|"
+                   r"pinned message.*|закреп\w* сообщение.*|biriktirilgan xabar.*|reply|ответить|javob berish|"
+                   r"forwarded from.*|переслано от.*|uzatildi.*|deleted account|удалённый аккаунт|o['ʻ’]?chirilgan akkaunt|"
                    r"last seen.*|online|typing.*|был[аи]?\s+.*|в сети|oxirgi marta.*|onlayn|yozmoqda.*|"
-                   r"\d+\s+(?:members|subscribers|a'zo|obunachi|участник\w*|подписчик\w*)|join|mute|unmute|"
-                   r"unread messages|o'qilmagan xabarlar|непрочитанные сообщения)\s*\.*\s*$", re.I)
-STATUS_RE = re.compile(r"^\s*(?:last seen|online|был|в сети|oxirgi marta|onlayn|bot$|typing|yozmoqda)", re.I)
-INITIALS_RE = re.compile(r"^[A-ZА-ЯЁ]{1,3}$")
+                   r"[\d,. ]+\s*(?:members|subscribers|a['ʻ’]?zo|obunachi|участник\w*|подписчик\w*)|join|mute|unmute|"
+                   r"unread messages|o['ʻ’]?qilmagan xabarlar|непрочитанные сообщения|photo|video|фото|видео|rasm|"
+                   r"subscribe|подписаться|obuna bo['ʻ’]?lish)\s*$", re.I)
+COUNT_RE = re.compile(r"^\s*[\d.,]+\s*(?:[KkMm]|MB|KB|GB|МБ|КБ)?\s*$")            # reaction/reply/view counts, file sizes
+SIZE_TAIL_RE = re.compile(r"\s+[\d.,]+\s*(?:MB|KB|GB|МБ|КБ)\s*$")
+STATUS_RE = re.compile(r"^\s*(?:last seen|online|был|в сети|oxirgi marta|onlayn|bot$|typing|yozmoqda|"
+                       r"[\d,. ]+\s*(?:members|subscribers|a['ʻ’]?zo|obunachi|участник|подписчик))", re.I)
+GROUP_STATUS_RE = re.compile(r"(?:members|subscribers|a['ʻ’]?zo|obunachi|участник|подписчик)", re.I)
+NAME_TEXT_RE = re.compile(r"^[^\W\d][\w .'ʻ’\-]{0,38}[\w)\]]?\W{0,3}$")
 
 
-def _chroma(bg):
-    return max(bg) - min(bg)
+def _chroma(c):
+    return max(c) - min(c)
+
+
+def _near(a, b, tol=7):
+    return max(abs(x - y) for x, y in zip(a, b)) <= tol
 
 
 def parse_chat(ocr: dict) -> dict:
     W, H = ocr["width"], ocr["height"]
     lines = sorted(ocr["lines"], key=lambda l: (l["box"][1], l["box"][0]))
 
-    # ---- header: the line just above "last seen / online" is the contact name
-    contact = None
+    # ---- 1. header
+    contact, chat_type, header_bottom = None, "dm", 0
     for i, l in enumerate(lines):
-        if STATUS_RE.match(l["text"]) and i > 0 and lines[i - 1]["box"][1] < H * 0.25:
-            contact = lines[i - 1]["text"].strip()
+        if l["box"][1] > H * 0.25:
             break
-    header_bottom = 0
-    if contact:
-        header_bottom = max(l["box"][3] for l in lines if l["text"].strip() == contact or STATUS_RE.match(l["text"]))
+        if STATUS_RE.match(l["text"]):
+            if i > 0:
+                contact = lines[i - 1]["text"].strip()
+            header_bottom = l["box"][3]
+            if GROUP_STATUS_RE.search(l["text"]):
+                chat_type = "group"
+            break
+    if contact and contact.lower() in ("me", "saved messages", "избранное", "saqlangan xabarlar"):
+        chat_type = "saved"
 
-    body, times = [], []
+    # pinned-message bar under the header: its title line + the preview line below it
     for l in lines:
-        t = l["text"].strip()
-        x0, y0, x1, y1 = l["box"]
-        if y1 <= header_bottom or not t:
-            continue
-        if TIME_RE.match(t):
-            times.append(l)
-            continue
-        if DATE_RE.match(t) or UI_RE.match(t):
-            continue
-        if INITIALS_RE.match(t) and x1 < W * 0.12:          # avatar placeholder "LM" -> marks THEIR message
-            continue
-        body.append({**l, "text": TRAIL_TIME_RE.sub("", t)})
+        if re.match(r"(?i)\s*(pinned message|закреп|biriktirilgan)", l["text"]) and l["box"][1] < H * 0.3:
+            header_bottom = max(header_bottom, l["box"][3])
+            below = [m for m in lines if 0 <= m["box"][1] - l["box"][3] < (l["box"][3] - l["box"][1]) * 1.5]
+            if below:
+                header_bottom = max(header_bottom, max(m["box"][3] for m in below))
 
-    # ---- who wrote each line?
-    left = [b for b in body if b["box"][0] < W * 0.2 and b["box"][2] < W * 0.85]
+    # ---- 2. bubble colours = backgrounds behind timestamps
+    body_lines = [l for l in lines if l["box"][1] > header_bottom and l["text"].strip()]
+    times = [l for l in body_lines if TIME_RE.match(l["text"].strip())]
+    cand = [l for l in body_lines if not TIME_RE.match(l["text"].strip())]
+    refs = []
+    for t in times:
+        if any(_near(t["bg"], c["bg"]) for c in cand) and not any(_near(t["bg"], r) for r in refs):
+            refs.append(t["bg"])
+
+    body = []
+    for l in cand:
+        t = l["text"].strip()
+        if DATE_RE.match(t) or UI_RE.match(t) or COUNT_RE.match(t):
+            continue
+        if refs and not any(_near(l["bg"], r) for r in refs):
+            continue                      # not on a message bubble: header bar, quote, avatar, photo, chip
+        if not refs and len(t) <= 3 and t.isupper():
+            continue                      # avatar initials when we have no colour information
+        if l.get("score", 1) < 0.6:
+            continue
+        body.append({**l, "text": SIZE_TAIL_RE.sub("", TRAIL_TIME_RE.sub("", t))})
+
+    # ---- 3. sender names (coloured short line at the top of a bubble)
+    def is_name(b):
+        t = b["text"]
+        return ("fg" in b and _chroma(b["fg"]) >= 45 and not re.search(r"https?://|www\.|\.\w{2,}/|@", t)
+                and NAME_TEXT_RE.match(t) and len(t.split()) <= 5)
+
+    # ---- 4. sides
+    left = [b for b in body if b["box"][0] < W * 0.2 and b["box"][2] < W * 0.8]
     right = [b for b in body if b["box"][2] > W * 0.8 and b["box"][0] > W * 0.3]
-    chromas = sorted({_chroma(b["bg"]) for b in body})
-    method = "unknown"
     if left and right:
         method = "position"
         for b in body:
             b["side"] = "you" if b["box"][2] > W * 0.8 and b["box"][0] > W * 0.3 else "them"
-    elif len(chromas) >= 2 and chromas[-1] - chromas[0] >= 20:
+    elif len(refs) >= 2 and max(_chroma(r) for r in refs) - min(_chroma(r) for r in refs) >= 15:
         method = "bubble colour"
-        gaps = [(chromas[i + 1] - chromas[i], i) for i in range(len(chromas) - 1)]
-        _, gi = max(gaps)
-        cut = (chromas[gi] + chromas[gi + 1]) / 2
+        mine = max(refs, key=_chroma)
         for b in body:
-            b["side"] = "you" if _chroma(b["bg"]) > cut else "them"
+            b["side"] = "you" if _near(b["bg"], mine) else "them"
     else:
+        method = "unknown" if chat_type == "dm" else "group"
         for b in body:
-            b["side"] = "them"          # can't tell: treat everything as the other person's text
+            b["side"] = "them"
 
-    # ---- merge lines into messages; a timestamp on the same row closes a bubble
-    msgs = []
+    # ---- 5. merge lines into messages
+    msgs, senders = [], set()
     for b in body:
         x0, y0, x1, y1 = b["box"]
         lh = max(y1 - y0, 8)
         prev = msgs[-1] if msgs else None
-        if prev and not prev["closed"] and prev["side"] == b["side"] and abs(prev["x0"] - x0) < 40 \
-                and y0 - prev["y1"] < lh * 0.9:
-            prev["text"] += " " + b["text"]
+        if prev and prev.get("pending_sender") and abs((prev["y0"] + prev["y1"]) / 2 - (y0 + y1) / 2) < lh * 0.6 \
+                and x0 > prev["x1"]:
+            continue                      # role label on the same row as a sender name ("Tutor", "Head of SA")
+        if is_name(b) and b["side"] == "them":
+            msgs.append({"side": "them", "sender": b["text"].strip(), "text": "", "x0": x0, "x1": x1, "y0": y0,
+                         "y1": y1, "closed": False, "pending_sender": True})
+            senders.add(b["text"].strip())
+            continue
+        same_bubble = (prev and not prev["closed"] and prev["side"] == b["side"]
+                       and (abs(prev["x0"] - x0) < 40 or prev["pending_sender"])
+                       and y0 - prev["y1"] < lh * (2.2 if prev["pending_sender"] else 1.0))
+        if same_bubble:
+            prev["text"] = (prev["text"] + " " + b["text"]).strip()
             prev["y1"] = y1
+            prev["pending_sender"] = False
         else:
-            msgs.append({"side": b["side"], "text": b["text"], "x0": x0, "y0": y0, "y1": y1, "closed": False})
+            msgs.append({"side": b["side"], "sender": None, "text": b["text"], "x0": x0, "x1": x1, "y0": y0,
+                         "y1": y1, "closed": False, "pending_sender": False})
         for t in times:
             ty = (t["box"][1] + t["box"][3]) / 2
             if y0 - 2 <= ty <= y1 + lh * 0.6:
                 msgs[-1]["closed"] = True
-    return {"contact": contact, "side_method": method,
-            "messages": [{"side": m["side"], "text": m["text"]} for m in msgs]}
+    msgs = [m for m in msgs if m["text"].strip()]
+    if chat_type == "dm" and len(senders) >= 2:
+        chat_type = "group"
+    return {"contact": contact, "chat_type": chat_type, "side_method": method, "senders": sorted(senders),
+            "messages": [{"side": m["side"], "sender": m["sender"], "text": m["text"]} for m in msgs]}
 
 
 # ---------------------------------------------------------------------------
@@ -194,3 +245,40 @@ SCAM_EXPLAIN = {
                   "then invites you to a fake trading or tourism-business platform and takes your money.",
     "stranger": "A stranger is building contact with you. Be careful: don't share personal data, codes or money.",
 }
+
+
+# ---------------------------------------------------------------------------
+# Verdict for a whole screenshot
+# ---------------------------------------------------------------------------
+MSG_FLAG = 0.90          # a single OCR'd message must be very clearly spam to count (OCR noise, short texts)
+
+
+def analyze_chat(chat: dict, predictor) -> dict:
+    """Combine conversation patterns (private chats only) with per-message model scores."""
+    findings, kind = ([], None)
+    if chat["chat_type"] == "dm":
+        findings, kind = chat_findings(chat)
+
+    flagged, max_p = [], 0.0
+    for m in chat["messages"]:
+        if m["side"] != "them":
+            continue
+        r = predictor.analyze_text(m["text"])
+        p = r["spam_prob"] if len(m["text"].split()) >= 3 else 0.0
+        max_p = max(max_p, p)
+        who = f"{m['sender']}: " if m.get("sender") else ""
+        if p >= max(MSG_FLAG, predictor.text_thr):
+            flagged.append(m)
+            findings.append({"score": 3, "finding": f"message looks like spam/scam ({p:.0%}): \"{who}{m['text'][:70]}\""})
+        for reason in r["reasons"]:
+            if reason.startswith(("link", "mentions installable", "asks you to open a bot")):
+                findings.append({"score": 3, "finding": f"{who}{reason}"})
+    # in a group, one weird message is not a "scam chat": cap the influence of model-only flags
+    if chat["chat_type"] != "dm":
+        model_only = [f for f in findings if f["finding"].startswith("message looks like")]
+        for f in model_only[2:]:
+            f["score"] = 0
+    score = sum(f["score"] for f in findings)
+    verdict = "DANGEROUS" if score >= 6 else "SUSPICIOUS" if score >= 3 else "SAFE"
+    return {"chat": chat, "findings": sorted([f for f in findings if f["score"]], key=lambda f: -f["score"]),
+            "kind": kind, "score": score, "verdict": verdict, "spam_prob": max_p}

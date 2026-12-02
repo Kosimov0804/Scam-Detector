@@ -24,7 +24,7 @@ import pandas as pd
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from src.features import HANDCRAFTED_NAMES, HashingTfidf, Standardizer, handcrafted, hstack  # noqa: E402
-from src.metrics import best_threshold, report  # noqa: E402
+from src.metrics import best_threshold, report, threshold_for_fpr  # noqa: E402
 from src.models import (MLP, KeywordRuleBaseline, LogisticRegression, MajorityBaseline,  # noqa: E402
                         MultinomialNB, save_model)
 
@@ -106,6 +106,14 @@ Ho = Standardizer().fit(H[0][old])
 Xo = [hstack(vo.transform(d.text), Ho.transform(h)) for d, h in zip((tr[old], va, te), (H[0][old], H[1], H[2]))]
 run(15, "Logistic regression (own)", "DATA: without smishing + Uzbek files", LogisticRegression(epochs=EP, verbose=False), *Xo, ytr=tr.label.values[old])
 
+# Data-version experiment 4: without the normal Uzbek Telegram/support data (hard negatives)
+UZHAM = ["uz_telegram_blogs", "uz_support_dialogs"]
+nh = ~tr.source.isin(UZHAM).values
+vn = HashingTfidf().fit(tr.text[nh])
+Hn = Standardizer().fit(H[0][nh])
+Xn = [hstack(vn.transform(d.text), Hn.transform(h)) for d, h in zip((tr[nh], va, te), (H[0][nh], H[1], H[2]))]
+run(16, "Logistic regression (own)", "DATA: without normal Uzbek Telegram text", LogisticRegression(epochs=EP, verbose=False), *Xn, ytr=tr.label.values[nh])
+
 # Reference: a library implementation, only to check our own code is correct (REUSED, not our model)
 try:
     from sklearn.linear_model import LogisticRegression as SkLR
@@ -128,8 +136,12 @@ except ImportError:
 own = [r for r in rows if r["approach"].endswith("(own)") and "DATA:" not in r["what_changed"]]
 best = max(own, key=lambda r: r["val_f1"])
 model, pva, pte, _ = trained[best["#"]]
-thr = best_threshold(va.label.values, pva)
+thr_f1 = best_threshold(va.label.values, pva)
+thr = threshold_for_fpr(va.label.values, pva, max_fpr=0.01)   # operating point: <=1% false alarms on validation
 final = report(te.label.values, pte, thr)
+final_f1thr = report(te.label.values, pte, thr_f1)
+print(f"threshold best-F1={thr_f1} -> test {final_f1thr}")
+print(f"threshold FPR<=1%={thr} -> test {final}")
 for r in rows:
     r["selected"] = "✔" if r is best else ""
 print(f"\nSELECTED: #{best['#']} {best['approach']} ({best['what_changed']}), threshold {thr} -> test {final}")
@@ -138,6 +150,8 @@ print(f"\nSELECTED: #{best['#']} {best['approach']} ({best['what_changed']}), th
 per_source = {s: report(te.label.values[m], pte[m], thr) for s in te.source.unique() for m in [(te.source == s).values] if m.sum() > 20}
 
 meta = {"task": "telegram message spam/scam", "experiment": best, "threshold": thr, "test_report": final,
+        "threshold_policy": "max recall with <=1% false alarms on validation", "best_f1_threshold": thr_f1,
+        "test_report_at_best_f1_threshold": final_f1thr,
         "per_source": per_source, "vectorizer": vwc.state(), "handcrafted": HANDCRAFTED_NAMES,
         "handcrafted_weight": 0.3, "trained": time.strftime("%Y-%m-%d %H:%M")}
 save_model(MOD / "text_model.npz", model, meta)
@@ -152,7 +166,8 @@ md = ["# Message model — experiments", "",
       "Winner chosen by **validation F1** among our own models; test set only reported.", "",
       tab.to_markdown(index=False), "",
       f"**Selected:** #{best['#']} {best['approach']} — {best['what_changed']}. "
-      f"Decision threshold tuned on validation: **{thr}**.", "",
+      f"Decision threshold: **{thr}** = the lowest threshold that flags at most 1% of normal validation messages "
+      f"(best-F1 threshold would be {thr_f1}: test {json.dumps(final_f1thr)}).", "",
       "Final test metrics at that threshold:", "", "```", json.dumps(final, indent=1), "```", "",
       "Per-source test metrics:", "", "```", json.dumps(per_source, indent=1), "```"]
 (RES / "text_experiments.md").write_text("\n".join(md) + "\n")

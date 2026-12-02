@@ -13,6 +13,9 @@ Sources (all reused, all disclosed in README "Reuse disclosure"):
   * uzbek_reviews.parquet   – UZBEK app reviews, used only as examples of NORMAL
                               Uzbek text (no public Uzbek spam dataset exists)
                               (huggingface.co/datasets/risqaliyevds/uzbek-sentiment-analysis, MIT)
+  * uz_telegram_blogs.parquet – posts from 128 curated Uzbek Telegram channels (UzCrawl, Apache-2.0) -> ham
+  * uz_support_dialogs.parquet – Uzbek customer-support dialogs about cards, banks, delivery (Apache-2.0)
+                              -> ham "hard negatives": legitimate talk on the same topics scammers use
   * sms_spam.zip            – UCI SMS Spam Collection (CC BY 4.0)
   * phishing_url_*.parquet  – Hannousse & Yahiouche 2021 phishing URL dataset
                               (huggingface.co/datasets/pirocheto/phishing-url)
@@ -45,6 +48,9 @@ SOURCES = {
     "telegram_spam_ham.csv": "https://huggingface.co/datasets/thehamkercat/telegram-spam-ham/resolve/main/dataset.csv",
     "telegram_ru_spam.parquet": "https://huggingface.co/datasets/alt-gnome/telegram-spam/resolve/main/data/train-00000-of-00001.parquet",
     "uzbek_reviews.parquet": "https://huggingface.co/datasets/risqaliyevds/uzbek-sentiment-analysis/resolve/main/data/train-00000-of-00001.parquet",
+    # normal Uzbek text (ham) so the model learns what SAFE Uzbek Telegram messages look like
+    "uz_telegram_blogs.parquet": "https://huggingface.co/datasets/tahrirchi/uz-crawl/resolve/main/data/telegram_blogs-00000-of-00001.parquet",
+    "uz_support_dialogs.parquet": "https://huggingface.co/datasets/AsrorAsr/uzbek-customer-support-dialogs/resolve/main/data/train-00000-of-00001.parquet",
     "sms_spam.zip": "https://archive.ics.uci.edu/static/public/228/sms+spam+collection.zip",
     "phishing_url_train.parquet": "https://huggingface.co/datasets/pirocheto/phishing-url/resolve/main/data/train.parquet",
     "phishing_url_test.parquet": "https://huggingface.co/datasets/pirocheto/phishing-url/resolve/main/data/test.parquet",

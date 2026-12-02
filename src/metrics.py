@@ -63,3 +63,16 @@ def best_threshold(y_true, scores, min_precision=None):
         if r["f1"] > best_f:
             best_t, best_f = float(t), r["f1"]
     return round(best_t, 2)
+
+
+def threshold_for_fpr(y_true, scores, max_fpr=0.01):
+    """Lowest threshold whose false-alarm rate on VALIDATION is <= max_fpr (catch as much spam as
+    possible while flagging at most 1% of normal messages — the usual operating point of spam filters)."""
+    y = np.asarray(y_true).astype(int)
+    s = np.asarray(scores)
+    ham = np.sort(s[y == 0])
+    if len(ham) == 0:
+        return 0.5
+    k = int(np.floor(len(ham) * (1 - max_fpr)))
+    t = float(ham[min(k, len(ham) - 1)]) + 1e-6
+    return round(min(max(t, 0.05), 0.99), 4)

@@ -29,6 +29,7 @@ import io
 import json
 import pathlib
 import random
+import re
 import sys
 import zipfile
 from urllib.parse import urlparse
@@ -49,6 +50,25 @@ LOG = []
 def log(s=""):
     print(s)
     LOG.append(s)
+
+
+UZ_DIGRAPHS = [("o'", "ў"), ("g'", "ғ"), ("sh", "ш"), ("ch", "ч"), ("yo", "ё"), ("yu", "ю"), ("ya", "я"), ("ts", "ц")]
+UZ_LETTERS = dict(zip("abdefghijklmnopqrstuvxyz", "абдефгҳижклмнопқрстувхйз"))
+
+
+def uz_latin_to_cyrillic(text: str) -> str:
+    """Uzbek is written in Latin AND Cyrillic; scammers use both. Used only to AUGMENT training rows."""
+    t = re.sub(r"[ʻʼ’‘`´]", "'", text)
+    out = []
+    for word in re.split(r"(\s+)", t):
+        low = word.lower()
+        if low.startswith("e"):
+            low = "э" + low[1:]
+        for a, b in UZ_DIGRAPHS:
+            low = low.replace(a, b)
+        low = "".join(UZ_LETTERS.get(c, c) for c in low).replace("'", "ъ")
+        out.append(low.capitalize() if word[:1].isupper() else low)
+    return "".join(out)
 
 
 def grouped_split(df, seed=SEED, val=0.15, test=0.15):
@@ -90,6 +110,31 @@ def load_messages() -> pd.DataFrame:
     uz = pd.read_parquet(RAW / "uzbek_reviews.parquet")
     uz = uz[uz.normalized_review_text.str.split().str.len() >= 5].sample(4000, random_state=SEED)
     frames.append(pd.DataFrame({"text_raw": uz.normalized_review_text, "label": 0, "source": "uzbek_reviews_ham"}))
+
+    # Normal Uzbek Telegram text (ham). Long channel posts are cut into chat-sized pieces;
+    # all pieces of one post share a group so they never straddle train/test.
+    blogs = RAW / "uz_telegram_blogs.parquet"
+    if blogs.exists():
+        posts = pd.read_parquet(blogs, columns=["text"]).sample(4500, random_state=SEED)
+        pieces, groups = [], []
+        for pid, post in zip(posts.index, posts.text.astype(str)):
+            sents = [x.strip() for x in re.split(r"(?<=[.!?])\s+|\n+", post) if len(x.strip()) > 15]
+            chunk, n = "", 0
+            for sent in sents:
+                if len(chunk) + len(sent) > 260 and chunk:
+                    pieces.append(chunk); groups.append(f"blog:{pid}"); chunk, n = "", n + 1
+                    if n >= 2:
+                        break
+                chunk = (chunk + " " + sent).strip()
+            if chunk and n < 2:
+                pieces.append(chunk); groups.append(f"blog:{pid}")
+        frames.append(pd.DataFrame({"text_raw": pieces, "label": 0, "source": "uz_telegram_blogs", "group": groups}))
+    dlg = RAW / "uz_support_dialogs.parquet"
+    if dlg.exists():
+        d = pd.read_parquet(dlg)
+        turns = [(m["content"][:300], f"dlg:{i}") for i, msgs in enumerate(d.messages) for m in msgs]
+        frames.append(pd.DataFrame({"text_raw": [t for t, _ in turns], "label": 0, "source": "uz_support_dialogs",
+                                    "group": [g for _, g in turns]}))
 
     # ---- external files provided by the team ------------------------------------
     rs = EXTERNAL / "real_spam.csv"
@@ -156,6 +201,19 @@ def build_text_dataset():
 
     df = df.reset_index(drop=True)
     df["split"] = grouped_split(df)
+    # augmentation (train split only, so validation/test stay 100 % real/original):
+    # every Uzbek scam AND the same number of normal Uzbek messages also appear in Cyrillic
+    uz_spam = df[(df.source == "uz_synthetic") & (df.split == "train")]
+    uz_ham = df[df.source.isin(["uzbek_reviews_ham", "uz_support_dialogs"]) & (df.split == "train")]
+    uz_ham = uz_ham.sample(min(len(uz_ham), len(uz_spam)), random_state=SEED)
+    aug = pd.concat([uz_spam, uz_ham]).copy()
+    aug["text_raw"] = aug.text_raw.map(uz_latin_to_cyrillic)
+    aug["text"] = aug.text_raw.map(clean_text)
+    aug["source"] = aug.source + "_cyr_aug"
+    aug["group"] = aug.group + "_cyr"
+    df = pd.concat([df, aug[~aug.text.isin(set(df.text))]], ignore_index=True)
+    log(f"- augmentation: {len(uz_spam)} Uzbek scams + {len(uz_ham)} normal Uzbek messages transliterated to Cyrillic (train only)")
+    log(f"  example: `{uz_spam.text_raw.iloc[0][:80]}` -> `{uz_latin_to_cyrillic(uz_spam.text_raw.iloc[0])[:80]}`")
     for src in ("uz_synthetic", "smishing_imc25"):
         g = df[df.source == src]
         if len(g):
@@ -204,7 +262,14 @@ def build_url_dataset():
             pass
     n_bad = len(live)
     with zipfile.ZipFile(RAW / "tranco_top1m.zip") as z:
-        doms = pd.read_csv(io.BytesIO(z.read(z.namelist()[0])), header=None, nrows=20000)[1].tolist()
+        top = pd.read_csv(io.BytesIO(z.read(z.namelist()[0])), header=None, nrows=100000)[1].tolist()
+    doms = top[:20000]
+    # reputation list used at prediction time (src/predictor.py): popular domains get their score capped
+    (ROOT / "models").mkdir(exist_ok=True)
+    import gzip
+    with gzip.open(ROOT / "models" / "popular_domains.txt.gz", "wt") as f:
+        f.write("\n".join(top))
+    log(f"- saved reputation list: Tranco top {len(top)} domains -> models/popular_domains.txt.gz")
     random.seed(SEED)
     paths = ["", "", "", "about", "news/2026/11/article-12345", "search?q=telegram", "login", "account/settings", "products/item/88231", "help/faq"]
     live += [(f"https://{random.choice(['', 'www.'])}{d}/{random.choice(paths)}", 0, "tranco_benign") for d in random.sample(doms, max(n_bad, 300))]
