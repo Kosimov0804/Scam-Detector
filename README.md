@@ -67,6 +67,21 @@ for development: files get static analysis in a subprocess on the laptop, and li
 
 Quick check without Telegram: `.venv/bin/python -m src.predictor "your message here"`.
 
+## Chat protection for all your chats (Telegram Chat Automation)
+
+Telegram → Settings → **Telegram Business → Chatbots** → add the bot and choose which chats it may see
+(Telegram Business / Premium feature). Then:
+
+* every message **other people** send you is checked: text (model + rules), links (opened in the sandbox VM),
+  files (static analysis in the VM), pictures (OCR in the VM) and the last 12 messages of that chat
+  (wrong-number opener, fake identity, move to another app, requests for codes…);
+* the bot **never writes into your chats**: alerts arrive only in your private chat with the bot, with
+  🗑 *Delete this message* (needs the “Delete received messages” right), ✅ *It's safe*, 🚩 *It's a scam*
+  (both saved to `data/collected/bot_reports.csv` as new training data);
+* safe messages produce no alert; your own messages are never judged; `/protection` shows the status.
+
+Code: `bot/business.py`. Connection state is stored in `.business_state.json` (git-ignored); chat history only in memory.
+
 ## Project structure
 
 | Path | What | Who built it |
@@ -81,6 +96,7 @@ Quick check without Telegram: `.venv/bin/python -m src.predictor "your message h
 | `scripts/train_text.py`, `train_url.py` | experiments, model selection, saved models, plots → `results/` | team |
 | `src/predictor.py` | loads saved models, combines model scores + rules into a verdict | team |
 | `bot/bot.py` | Telegram bot (UI), `/report` collects new labelled data | team |
+| `bot/business.py` | Chat Automation: watches your private chats, alerts only you, delete / safe / scam buttons | team |
 | `tests/eval_screenshots.py` | screenshot regression test (expected verdicts in `tests/screenshots/expected.json`; the screenshots themselves are private and not in the repo) | team |
 | `src/chat_screenshot.py` | rebuilds a conversation from a **chat screenshot** (who wrote what via position / bubble colour) + chat scam patterns (wrong-number opener, fake identity, pivot to investment…) | team |
 | `sandbox/analyzer/image_ocr.py` | screenshot OCR inside the VM (RapidOCR engine) + bubble-colour sampling | team (OCR engine reused) |

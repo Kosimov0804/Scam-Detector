@@ -33,6 +33,8 @@ from telegram.error import NetworkError, RetryAfter, TimedOut  # noqa: E402
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters  # noqa: E402
 
 from client import SandboxClient  # noqa: E402
+import business  # noqa: E402  (bot/business.py)
+from src.chat_screenshot import chat_findings  # noqa: E402,F401  (used by business.py)
 from src.chat_screenshot import (LOOKALIKE, SCAM_EXPLAIN, add_link_checks, analyze_chat, chat_urls,  # noqa: E402
                                  is_bot_report, ocr_fixed_url, parse_chat)
 from src.predictor import DANGEROUS, ORDER, SAFE, SUSPICIOUS, Predictor  # noqa: E402
@@ -182,6 +184,8 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "• Send me a <b>file</b> (.apk, .exe, .zip, .pdf …) — I open it only inside an isolated virtual machine\n"
         "• Send a <b>screenshot of a chat</b> — I read it and tell you if the person is a scammer\n"
         "• Reply to a message with /report spam or /report ham to help improve the AI\n"
+        "• <b>Protect all your chats:</b> Settings → Telegram Business → Chatbots → add me. "
+        "I'll warn you here (only you see it) when someone sends you a scam\n"
         "• /about — how it works", parse_mode=ParseMode.HTML)
 
 
@@ -233,10 +237,15 @@ async def with_retry(make_call, tries: int = 3):
 
 
 async def reply(msg, text: str):
+    if getattr(msg, "business_connection_id", None):     # never write into the user's private chats
+        log.warning("refused to reply inside a business chat")
+        return None
     return await with_retry(lambda: msg.reply_text(text, parse_mode=ParseMode.HTML, disable_web_page_preview=True))
 
 
 async def edit(wait, text: str):
+    if wait is None:
+        return None
     return await with_retry(lambda: wait.edit_text(text, parse_mode=ParseMode.HTML, disable_web_page_preview=True))
 
 
@@ -496,6 +505,8 @@ async def on_error(update, ctx: ContextTypes.DEFAULT_TYPE):
     log.error("handler error: %s", ctx.error, exc_info=ctx.error)
     if not (isinstance(update, Update) and update.effective_message):
         return
+    if update.business_message or update.edited_business_message or update.effective_message.business_connection_id:
+        return                                            # errors from chat monitoring are never shown in the chat
     if isinstance(ctx.error, TimedOut):
         text = "⏳ Telegram took too long to respond. Please forward the message again."
     elif isinstance(ctx.error, NetworkError):
@@ -520,6 +531,7 @@ def main():
             ("start", "how to use the bot"),
             ("about", "how it works + model accuracy"),
             ("report", "reply to a message: /report spam or /report ham"),
+            ("protection", "status of chat protection (Chat Automation)"),
         ])
 
     app = (Application.builder().token(token).concurrent_updates(True).post_init(post_init)
@@ -530,9 +542,11 @@ def main():
     app.add_handler(CommandHandler("help", start))
     app.add_handler(CommandHandler("about", about))
     app.add_handler(CommandHandler("report", report))
-    app.add_handler(MessageHandler(filters.PHOTO, on_photo))
-    app.add_handler(MessageHandler(filters.Document.ALL, on_file))
-    app.add_handler(MessageHandler((filters.TEXT | filters.CAPTION) & ~filters.COMMAND, on_text))
+    direct = filters.UpdateType.MESSAGE                   # only messages sent TO the bot, never Chat Automation updates
+    app.add_handler(MessageHandler(direct & filters.PHOTO, on_photo))
+    app.add_handler(MessageHandler(direct & filters.Document.ALL, on_file))
+    app.add_handler(MessageHandler(direct & (filters.TEXT | filters.CAPTION) & ~filters.COMMAND, on_text))
+    business.register(app, sys.modules[__name__])        # Chat Automation: watch your chats, alert only you
     app.add_error_handler(on_error)
     log.info("bot is running — press Ctrl+C to stop")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
