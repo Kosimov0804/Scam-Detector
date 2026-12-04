@@ -687,7 +687,9 @@ def main():
         # cloud: Telegram pushes updates to https://<server>/<secret path>; the secret token header proves they come
         # from Telegram. A sleeping free server is woken up by this request.
         import hashlib
-        secret = os.environ.get("WEBHOOK_SECRET") or hashlib.sha256(token.encode()).hexdigest()[:32]
+        # Telegram allows only A-Z a-z 0-9 _ - in the secret; platform-generated secrets may contain + / =,
+        # so the secret actually used is a hex hash of it
+        secret = hashlib.sha256((os.environ.get("WEBHOOK_SECRET", "") + token).encode()).hexdigest()[:48]
         path = "tg-" + hashlib.sha256(("path" + token).encode()).hexdigest()[:24]
         port = int(os.environ.get("PORT", "8080"))
         log.info("webhook mode on port %d (OCR %s)", port, "on" if ENABLE_OCR else "off")
