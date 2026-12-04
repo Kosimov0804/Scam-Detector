@@ -78,7 +78,12 @@ Telegram → Settings → **Telegram Business → Chatbots** → add the bot and
 * the bot **never writes into your chats**: alerts arrive only in your private chat with the bot, with
   🗑 *Delete this message* (needs the “Delete received messages” right), ✅ *It's safe*, 🚩 *It's a scam*
   (both saved to `data/collected/bot_reports.csv` as new training data);
-* safe messages produce no alert; your own messages are never judged; `/protection` shows the status.
+* safe messages produce no alert; your own messages are never judged; `/protection` shows the status;
+* **every file except pictures** is checked in the VM and you always get the result (✅ / ⚠️ / ⛔); pictures are skipped,
+  but a program disguised as a picture (`photo.jpg.exe`) is still checked;
+* never checked: messages from this bot itself (its alerts are trusted) and from any Telegram bot;
+* **one card per chat**: new findings from the same chat within 30 minutes update that card instead of sending new
+  messages; a message that arrives twice (two connections, edits) is handled once.
 
 Code: `bot/business.py`. Connection state is stored in `.business_state.json` (git-ignored); chat history only in memory.
 

@@ -6,9 +6,12 @@ When you add this bot in Telegram -> Settings -> Telegram Business -> Chatbots
 
 What this module does
   * checks every message the OTHER person sends: text (our model + rules), links
-    (opened in the sandbox VM), files (static analysis in the VM), pictures (OCR in
-    the VM), plus conversation patterns over the last messages of that chat
-    ("wrong number" opener, fake identity, move to WhatsApp, asks for codes ...)
+    (opened in the sandbox VM), every non-picture file (static analysis in the VM;
+    you always get the result), plus conversation patterns over the last messages of
+    that chat ("wrong number" opener, fake identity, move to WhatsApp, codes ...)
+  * never checks: the chat with this bot (its alerts are trusted), Telegram bots,
+    pictures, your own messages
+  * ONE card per chat: new findings in the same chat (30 min) update that card
   * your own messages are only remembered as context, never judged
   * it NEVER writes into your chats. Alerts go only to YOUR private chat with the
     bot, with buttons: delete the message (if you granted that right), mark safe,
@@ -18,6 +21,7 @@ What this module does
 State (connection ids, your chat id) is kept in .business_state.json (git-ignored).
 Message history is kept in memory only (last 12 messages per chat).
 """
+import asyncio
 import collections
 import csv
 import datetime as dt
@@ -91,7 +95,7 @@ async def on_connection(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         text = ("🛡 <b>Chat protection is ON.</b>\n\nI now check messages that <b>other people</b> send you in your "
                 "private chats: texts, links (opened in my sandbox VM), files and pictures.\n\n"
                 "• I never write in your chats — alerts appear <b>only here</b>, visible only to you.\n"
-                "• Safe messages: you hear nothing from me.\n"
+                "• Safe messages: you hear nothing from me. Files (not pictures) are always checked and you get the result.\n"
                 "• Your own messages are never judged.")
         if not c["can_delete"]:
             text += ("\n\nℹ️ To let me delete scam messages when you press 🗑, allow "
@@ -101,6 +105,19 @@ async def on_connection(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await ctx.bot.send_message(c["user_chat_id"], text, parse_mode=ParseMode.HTML)
 
 
+IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".tif", ".tiff")
+CARD_WINDOW = 30 * 60            # one card per chat; new events within 30 min update it
+CARDS: dict[tuple, dict] = {}     # (owner_chat_id, chat_id) -> {"message_id", "time", "events", "aid"}
+LOCKS: dict[tuple, asyncio.Lock] = collections.defaultdict(asyncio.Lock)
+SEEN: "collections.OrderedDict[tuple, bool]" = collections.OrderedDict()
+
+
+def _is_image_document(doc) -> bool:
+    """Picture sent as a file. A file that only pretends to be a picture (photo.jpg.exe, wrong type) is NOT an image."""
+    name = (doc.file_name or "").lower()
+    return (doc.mime_type or "").startswith("image/") and name.endswith(IMAGE_EXT)
+
+
 async def on_business_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     msg = update.business_message or update.edited_business_message
     if msg is None or not msg.business_connection_id:
@@ -108,23 +125,35 @@ async def on_business_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     conn = await _connection(ctx.bot, msg.business_connection_id)
     if not conn or not conn["enabled"]:
         return
-    chat = msg.chat
-    key = (msg.business_connection_id, chat.id)
+    chat, sender = msg.chat, msg.from_user
+    # (1) + (3): the chat with THIS bot and any Telegram bot are never checked —
+    # messages from @<this bot> are our own (trusted) alerts; other bots are not people
+    if chat.id == ctx.bot.id or (sender and (sender.is_bot or sender.id == ctx.bot.id)) or msg.via_bot:
+        return
+    # the same message can arrive twice (two connections, edits): handle each one once per owner
+    seen_key = (conn["user_chat_id"], chat.id, msg.message_id, bool(update.edited_business_message))
+    if seen_key in SEEN:
+        return
+    SEEN[seen_key] = True
+    while len(SEEN) > 5000:
+        SEEN.popitem(last=False)
+
+    key = (conn["user_chat_id"], chat.id)
     text = core.message_text(msg)
-    from_owner = bool(msg.from_user and msg.from_user.id == conn["user_id"])
-    if update.business_message:          # edits replace nothing in the history, they are just re-checked
+    from_owner = bool(sender and sender.id == conn["user_id"])
+    if update.business_message:
         HISTORY[key].append({"side": "you" if from_owner else "them", "sender": None, "text": text or "[media]"})
     if from_owner:
         return                            # never judge your own messages
 
-    verdict, reasons, vm_lines = SAFE, [], []
+    verdict, reasons, vm_lines, file_line = SAFE, [], [], None
 
     def raise_to(v):
         nonlocal verdict
         if RANK.get(v, 0) > RANK[verdict]:
             verdict = v
 
-    # 1) the message text + every link in it (links are opened in the VM)
+    # text + every link in it (links are opened in the VM)
     if text:
         r = core.PRED.analyze_text(text)
         raise_to(r["verdict"])
@@ -138,8 +167,8 @@ async def on_business_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             vm_lines.append(f"🧪 VM opened <code>{core.esc(res.get('url', '')[:60])}</code> → {core.ICON.get(v, '')} {v}"
                             + (f" · “{core.esc(title)}”" if title else "") + (f"\n   {core.esc(top)}" if top else ""))
 
-    # 2) a file (static analysis in the VM; >20 MB: judged by name + caption)
-    if msg.document:
+    # (2) every file except pictures is checked in the VM, and you ALWAYS get the result
+    if msg.document and not _is_image_document(msg.document):
         doc = msg.document
         name = doc.file_name or "file"
         if doc.file_size and doc.file_size > core.MAX_TG_FILE:
@@ -148,33 +177,21 @@ async def on_business_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             try:
                 f = await core.with_retry(lambda: doc.get_file(read_timeout=60))
                 data = bytes(await core.with_retry(lambda: f.download_as_bytearray(read_timeout=180, connect_timeout=30)))
-                import asyncio
                 fr = await asyncio.to_thread(core.SANDBOX.analyze_file, data, name)
             except Exception as e:  # noqa: BLE001
-                fr = {"verdict": SUSPICIOUS, "findings": [{"score": 0, "finding": f"could not download/check it ({type(e).__name__})"}]}
-        fv = {"LOW_RISK": SAFE, "UNCHECKED": SUSPICIOUS if name.lower().endswith(core.EXEC_EXT) else SAFE}.get(fr.get("verdict"), fr.get("verdict", SAFE))
+                fr = {"verdict": "UNCHECKED", "findings": [{"score": 0, "finding": f"could not download/check it ({type(e).__name__})"}]}
+        raw = fr.get("verdict", "UNCHECKED")
+        fv = {"LOW_RISK": SAFE, "UNCHECKED": SUSPICIOUS if name.lower().endswith(core.EXEC_EXT) else SAFE}.get(raw, raw)
         raise_to(fv)
-        if fv != SAFE:
-            reasons.append(f"file <{name}>: " + "; ".join(x["finding"] for x in fr.get("findings", [])[:3]))
+        found = "; ".join(x["finding"] for x in fr.get("findings", []) if x.get("score", 0) > 0)[:220]
+        icon = {SAFE: "✅", SUSPICIOUS: "⚠️", DANGEROUS: "⛔"}[fv]
+        status = {SAFE: "no threats found" if raw == "LOW_RISK" else "could not look inside (over 20 MB)",
+                  SUSPICIOUS: "suspicious", DANGEROUS: "DANGEROUS — don't open it"}[fv]
+        file_line = f"📎 {icon} <code>{core.esc(name)}</code> checked in the sandbox VM: <b>{status}</b>" + \
+                    (f"\n   {core.esc(found)}" if found else "")
+    # pictures (photos / image files) are not checked
 
-    # 3) a picture: read its text in the VM (scam pictures often carry the text/QR instead of the message)
-    if msg.photo:
-        try:
-            ph = msg.photo[-1]
-            f = await core.with_retry(lambda: ph.get_file(read_timeout=60))
-            data = bytes(await core.with_retry(lambda: f.download_as_bytearray(read_timeout=120, connect_timeout=30)))
-            import asyncio
-            ocr = await asyncio.to_thread(core.SANDBOX.analyze_image, data)
-            pic_text = " ".join(l["text"] for l in ocr.get("lines", []))
-            if len(pic_text.split()) >= 4:
-                pr = core.PRED.analyze_text(pic_text)
-                if pr["verdict"] != SAFE:
-                    raise_to(pr["verdict"])
-                    reasons += ["text in the picture: " + x for x in pr["reasons"][:2]]
-        except Exception as e:  # noqa: BLE001
-            log.info("picture not checked: %s", e)
-
-    # 4) conversation patterns over the recent history of THIS chat
+    # conversation patterns over the recent history of THIS chat
     contact = " ".join(x for x in (chat.first_name, chat.last_name) if x) or chat.title or ""
     hist = {"contact": contact, "chat_type": "dm", "messages": list(HISTORY[key])}
     pf, kind = core.chat_findings(hist)
@@ -186,39 +203,81 @@ async def on_business_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             reasons.insert(0, core.SCAM_EXPLAIN[kind])
         PATTERN_ALERTED.add((key, kind))
 
-    if verdict == SAFE:
-        return
-    await _alert(ctx, conn, msg, contact, text, verdict, reasons, vm_lines)
+    if verdict == SAFE and not file_line:
+        return                            # safe text: silence
+    event = {"time": dt.datetime.now(), "verdict": verdict, "text": text, "message_id": msg.message_id,
+             "reasons": list(dict.fromkeys(reasons)), "vm": vm_lines, "file": file_line}
+    async with LOCKS[key]:                # one card per chat, updated in order
+        await _card(ctx, conn, msg, contact, event)
 
 
-async def _alert(ctx, conn, msg, contact, text, verdict, reasons, vm_lines):
-    aid = secrets.token_hex(4)
-    PENDING[aid] = {"conn_id": msg.business_connection_id, "chat_id": msg.chat.id, "message_id": msg.message_id,
-                    "text": text, "owner": conn["user_id"], "contact": contact}
+def _card_text(contact_html: str, events: list[dict]) -> str:
+    worst = max(events, key=lambda e: RANK.get(e["verdict"], 0))["verdict"]
+    head = {DANGEROUS: "⛔ <b>Likely SCAM</b>", SUSPICIOUS: "⚠️ <b>Suspicious</b>", SAFE: "📎 <b>File check</b>"}[worst]
+    flagged = [e for e in events if e["verdict"] != SAFE]
+    lines = [f"🛡 {head} — your chat with <b>{contact_html}</b>"]
+    if len(events) > 1:
+        lines.append(f"<i>{len(events)} events in this chat (newest first) — this card updates instead of new messages</i>")
+    last = events[-1]
+    lines += ["", f"🕒 {last['time']:%H:%M}" + (f"  💬 <i>{core.esc(last['text'][:280])}</i>" if last["text"] else "")]
+    if last["file"]:
+        lines.append(last["file"])
+    if last["reasons"] and last["verdict"] != SAFE:
+        lines += ["<b>Why:</b>"] + [f"• {core.esc(r)}" for r in last["reasons"][:8]]
+    lines += last["vm"]
+    for e in reversed(events[:-1][-4:]):  # earlier events: one line each
+        icon = {DANGEROUS: "⛔", SUSPICIOUS: "⚠️", SAFE: "✅"}[e["verdict"]]
+        lines.append(f"\n{icon} {e['time']:%H:%M} <i>{core.esc((e['text'] or (e['file'] or '[file]'))[:90])}</i>")
+    if flagged:
+        lines += ["", "💡 Don't open links or files from these messages, don't share codes or card data, don't send money."]
+    return "\n".join(lines)[:4000]
+
+
+async def _card(ctx, conn, msg, contact, event):
+    key = (conn["user_chat_id"], msg.chat.id)
+    who = core.esc(contact) + (f" (@{core.esc(msg.chat.username)})" if msg.chat.username else "")
+    card = CARDS.get(key)
+    now = dt.datetime.now()
+    if not card or (now - card["time"]).total_seconds() > CARD_WINDOW:
+        card = {"message_id": None, "time": now, "events": [], "aid": secrets.token_hex(4)}
+        CARDS[key] = card
+    card["events"].append(event)
+    card["time"] = now
+    flagged = [e for e in card["events"] if e["verdict"] != SAFE]
+    PENDING[card["aid"]] = {"conn_id": msg.business_connection_id, "chat_id": msg.chat.id, "owner": conn["user_id"],
+                            "message_ids": [e["message_id"] for e in flagged], "texts": [e["text"] for e in flagged if e["text"]]}
     while len(PENDING) > 500:
         PENDING.popitem(last=False)
-    who = core.esc(contact) + (f" (@{core.esc(msg.chat.username)})" if msg.chat.username else "")
-    head = "⛔ <b>Likely SCAM</b>" if verdict == DANGEROUS else "⚠️ <b>Suspicious message</b>"
-    excerpt = core.esc((text or "[file / picture]")[:300])
-    lines = [f"🛡 {head} in your chat with <b>{who}</b>", "", f"💬 <i>{excerpt}</i>", "", "<b>Why:</b>"]
-    seen = set()
-    for r in reasons:
-        if r not in seen:
-            seen.add(r)
-            lines.append(f"• {core.esc(r)}")
-    lines += [""] + vm_lines if vm_lines else []
-    lines += ["", "💡 Don't open links or files from this message, don't share codes or card data, don't send money."]
-    buttons = [[InlineKeyboardButton("✅ It's safe", callback_data=f"bz:ok:{aid}"),
-                InlineKeyboardButton("🚩 It's a scam", callback_data=f"bz:spam:{aid}")]]
-    if conn["can_delete"]:
-        buttons.insert(0, [InlineKeyboardButton("🗑 Delete this message", callback_data=f"bz:del:{aid}")])
-    await core.with_retry(lambda: ctx.bot.send_message(conn["user_chat_id"], "\n".join(lines)[:4000], parse_mode=ParseMode.HTML,
-                                                       disable_web_page_preview=True, reply_markup=InlineKeyboardMarkup(buttons)))
-    log.info("business alert verdict=%s reasons=%d", verdict, len(reasons))
+    buttons = []
+    if flagged and conn["can_delete"]:
+        n = len(flagged)
+        buttons.append([InlineKeyboardButton(f"🗑 Delete {'this message' if n == 1 else f'these {n} messages'}",
+                                             callback_data=f"bz:del:{card['aid']}")])
+    if flagged:
+        buttons.append([InlineKeyboardButton("✅ It's safe", callback_data=f"bz:ok:{card['aid']}"),
+                        InlineKeyboardButton("🚩 It's a scam", callback_data=f"bz:spam:{card['aid']}")])
+    text = _card_text(who, card["events"])
+    markup = InlineKeyboardMarkup(buttons) if buttons else None
+    if card["message_id"]:
+        try:
+            await core.with_retry(lambda: ctx.bot.edit_message_text(text, chat_id=conn["user_chat_id"], message_id=card["message_id"],
+                                                                     parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                                                                     reply_markup=markup))
+            log.info("business card updated (%d events)", len(card["events"]))
+            return
+        except TelegramError as e:
+            if "not modified" in str(e).lower():
+                return
+            log.info("card edit failed (%s), sending a new one", e)
+    sent = await core.with_retry(lambda: ctx.bot.send_message(conn["user_chat_id"], text, parse_mode=ParseMode.HTML,
+                                                              disable_web_page_preview=True, reply_markup=markup))
+    card["message_id"] = getattr(sent, "message_id", None)
+    log.info("business card sent verdict=%s", event["verdict"])
 
 
 def _save_label(item: dict, label: str):
-    if not item.get("text"):
+    texts = item.get("texts") or ([item["text"]] if item.get("text") else [])
+    if not texts:
         return
     core.REPORTS.parent.mkdir(parents=True, exist_ok=True)
     new = not core.REPORTS.exists()
@@ -226,7 +285,8 @@ def _save_label(item: dict, label: str):
         w = csv.writer(f)
         if new:
             w.writerow(["text", "label", "source", "collected_by", "date"])
-        w.writerow([item["text"], label, "chat_automation_feedback", "owner", dt.date.today().isoformat()])
+        for t in texts:
+            w.writerow([t, label, "chat_automation_feedback", "owner", dt.date.today().isoformat()])
 
 
 async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -239,7 +299,7 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     note = ""
     if action == "del":
         try:
-            await ctx.bot.delete_business_messages(item["conn_id"], [item["message_id"]])
+            await ctx.bot.delete_business_messages(item["conn_id"], item["message_ids"])
             note = "🗑 Deleted from your chat."
             _save_label(item, "spam")
         except TelegramError as e:
