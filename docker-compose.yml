@@ -1,0 +1,34 @@
+# Full version on your own server (e.g. Oracle Cloud Always Free, any VPS with >= 2 GB RAM):
+#   cp .env.example .env   # put TELEGRAM_BOT_TOKEN and a long random SANDBOX_TOKEN in it
+#   docker compose up -d --build
+# The analyzer runs in its own locked-down container; the bot talks to it over the internal network only.
+services:
+  sandbox:
+    build: { context: ., args: { WITH_OCR: "1" } }
+    command: ["python", "-u", "sandbox/analyzer/server.py"]
+    environment:
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:?set SANDBOX_TOKEN in .env}
+      SANDBOX_PORT: "8088"
+    read_only: true                 # nothing a malicious file does can persist
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1500m
+    pids_limit: 128
+    restart: unless-stopped         # no "ports:" — not reachable from the internet
+
+  bot:
+    build: { context: ., args: { WITH_OCR: "0" } }
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?set TELEGRAM_BOT_TOKEN in .env}
+      SANDBOX_MODE: vm              # = talk to the sandbox service over HTTP
+      SANDBOX_URL: http://sandbox:8088
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN}
+      SANDBOX_LABEL: isolated container
+      ENABLE_OCR: "1"
+    depends_on: [sandbox]
+    volumes: [botdata:/app/data]    # keeps /report and button feedback across restarts
+    restart: unless-stopped
+
+volumes:
+  botdata:

@@ -148,6 +148,18 @@ class LogisticRegression:
         return order[-k:][::-1], order[:k]
 
 
+def _sparse_rows_matmul(X, W16):
+    """X (sparse CSR, n x D) @ W16 (D x H, float16) without ever converting the whole W to float32:
+    only the rows of the features present in X are gathered (a message uses a few hundred of 262 144)."""
+    X = X.tocsr()
+    out = np.zeros((X.shape[0], W16.shape[1]), dtype=np.float32)
+    for i in range(X.shape[0]):
+        a, b = X.indptr[i], X.indptr[i + 1]
+        if a < b:
+            out[i] = X.data[a:b].astype(np.float32) @ W16[X.indices[a:b]].astype(np.float32)
+    return out
+
+
 class MLP:
     name = "mlp"
 
@@ -170,7 +182,10 @@ class MLP:
         acts, masks = [], []
         h = X
         for li in range(len(self.W) - 1):
-            z = (h @ self.W[li]) + self.B[li]
+            if li == 0 and self.W[0].dtype == np.float16 and sp.issparse(h):
+                z = _sparse_rows_matmul(h, self.W[0]) + self.B[0]   # low-memory inference path
+            else:
+                z = (h @ self.W[li]) + self.B[li]
             a = np.maximum(z, 0)
             if train and self.dropout > 0:
                 m = (rng.random(a.shape) > self.dropout).astype(np.float32) / (1 - self.dropout)
@@ -278,7 +293,9 @@ def load_model(path):
     elif cls == "MLP":
         m = MLP()
         n = len([k for k in z.files if k.startswith("W")])
-        m.W = [z[f"W{i}"].astype(np.float32) for i in range(n)]
+        # the big first layer stays float16 in memory (half the RAM); _forward gathers only the rows a message uses
+        ws = [z[f"W{i}"] for i in range(n)]                  # each array decompressed exactly once
+        m.W = [w if (i == 0 and w.dtype == np.float16) else w.astype(np.float32) for i, w in enumerate(ws)]
         m.B = [z[f"B{i}"] for i in range(n)]
     elif cls == "MultinomialNB":
         m = MultinomialNB()

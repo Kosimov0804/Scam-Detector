@@ -104,6 +104,12 @@ Telegram → Settings → **Telegram Business → Chatbots** → add the bot and
 
 Code: `bot/business.py`. Connection state is stored in `.business_state.json` (git-ignored); chat history only in memory.
 
+## Deploying to a free server
+
+See **[DEPLOY.md](DEPLOY.md)**: Render free (one click via `render.yaml`, lite: no screenshot OCR, sleeps when idle)
+or your own free server with `docker compose` (full version, always on). Memory use of the bot in the cloud: ~180 MB,
+peak ~350 MB with an analysis running (the big model layer is kept in float16 and only the needed rows are used).
+
 ## Project structure
 
 | Path | What | Who built it |

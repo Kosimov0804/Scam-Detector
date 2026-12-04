@@ -101,6 +101,17 @@ def registered_domain(host: str) -> str:
 ORDER = {SAFE: 0, SUSPICIOUS: 1, DANGEROUS: 2}
 
 
+def _release_memory():
+    """Give memory freed after loading the models back to the OS (matters on 512 MB free servers)."""
+    import gc
+    gc.collect()
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
 class Predictor:
     def __init__(self, models_dir=MODELS):
         models_dir = pathlib.Path(models_dir)
@@ -116,6 +127,7 @@ class Predictor:
         s = np.load(models_dir / "url_scaler.npz")
         self.u_mu, self.u_sd = s["mu"], s["sd"]
         self.url_thr = float(self.url_meta["threshold"])
+        _release_memory()
         rep_file = models_dir / "popular_domains.txt.gz"
         self.popular = {}
         if rep_file.exists():
@@ -224,7 +236,9 @@ class Predictor:
         if p_text >= 0.97 and (urls or bots):
             raise_to(DANGEROUS)
 
-        return {"verdict": verdict, "link_only_suspicion": link_only and len(reasons) == 1, "spam_prob": p_text, "text_threshold": self.text_thr, "urls": url_res,
+        hard_signal = bool(CODE_ASK_RE.search(raw) or ASK_RE.search(raw) or files or bots)
+        return {"verdict": verdict, "link_only_suspicion": link_only and len(reasons) == 1,
+                "hard_signal": hard_signal, "spam_prob": p_text, "text_threshold": self.text_thr, "urls": url_res,
                 "bots": sorted(set(bots)), "risky_files": files, "reasons": reasons}
 
 

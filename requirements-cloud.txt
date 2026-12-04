@@ -1,0 +1,7 @@
+# runtime dependencies for the deployed bot (no training / notebook packages)
+numpy>=2.0
+scipy>=1.13
+requests>=2.31
+python-telegram-bot[webhooks]==22.8
+pefile>=2024.8.26
+androguard>=4.1

@@ -200,8 +200,11 @@ def _reg(url: str) -> str:
 def settle(r: dict, deep: list[dict]) -> dict:
     """If the ONLY reason for suspicion was 'medium score + contains a link' and every link turned out to be
     trusted, the message is fine."""
-    if r.get("link_only_suspicion") and deep and len(deep) == len(r["urls"]) and all(trusted_link(d) for d in deep):
-        return {**r, "verdict": SAFE, "reasons": ["all links were checked and are trusted"]}
+    all_trusted = bool(deep) and len(deep) == len(r["urls"]) and all(trusted_link(d) for d in deep)
+    if all_trusted and (r.get("link_only_suspicion") or not r.get("hard_signal")):
+        # the text only LOOKS like an ad, but every link goes to a verified channel / official or popular site and
+        # nothing asks for codes, personal data, app files or bots -> harmless
+        return {**r, "verdict": SAFE, "reasons": ["all links were checked and are trusted (verified channel / official / popular site)"]}
     return r
 
 
@@ -537,7 +540,14 @@ def render_chat_result(r: dict) -> str:
     return "\n".join(lines)
 
 
+ENABLE_OCR = os.environ.get("ENABLE_OCR", "1") != "0"   # off on 512 MB free servers (OCR needs ~500 MB)
+
+
 async def check_screenshot(msg, data: bytes):
+    if not ENABLE_OCR:
+        await reply(msg, "🖼 Screenshot checking is switched off on this free server (not enough memory).\n\n"
+                         "Forward me the message itself, or paste its text or link — I'll check that.")
+        return
     if not await asyncio.to_thread(SANDBOX.available):
         await reply(msg, "⚠️ Sandbox VM is offline, so I won't open this picture. Admin: run sandbox/vm/start_vm.sh")
         return
@@ -672,8 +682,20 @@ def main():
     app.add_handler(MessageHandler(direct & (filters.TEXT | filters.CAPTION) & ~filters.COMMAND, on_text))
     business.register(app, sys.modules[__name__])        # Chat Automation: watch your chats, alert only you
     app.add_error_handler(on_error)
-    log.info("bot is running — press Ctrl+C to stop")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    base = (os.environ.get("WEBHOOK_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").rstrip("/")
+    if base:
+        # cloud: Telegram pushes updates to https://<server>/<secret path>; the secret token header proves they come
+        # from Telegram. A sleeping free server is woken up by this request.
+        import hashlib
+        secret = os.environ.get("WEBHOOK_SECRET") or hashlib.sha256(token.encode()).hexdigest()[:32]
+        path = "tg-" + hashlib.sha256(("path" + token).encode()).hexdigest()[:24]
+        port = int(os.environ.get("PORT", "8080"))
+        log.info("webhook mode on port %d (OCR %s)", port, "on" if ENABLE_OCR else "off")
+        app.run_webhook(listen="0.0.0.0", port=port, url_path=path, webhook_url=f"{base}/{path}",
+                        secret_token=secret, allowed_updates=Update.ALL_TYPES)
+    else:
+        log.info("bot is running (polling) — press Ctrl+C to stop")
+        app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
 if __name__ == "__main__":

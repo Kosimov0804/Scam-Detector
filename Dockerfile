@@ -1,0 +1,29 @@
+# Telegram Spam & Scam Detector — container image for free cloud servers (Render, Koyeb, Oracle/VPS).
+#   docker build -t spam-bot .                      lite: no screenshot OCR (fits 512 MB)
+#   docker build -t spam-bot --build-arg WITH_OCR=1 .   full: screenshot OCR too (needs ~1 GB)
+FROM python:3.12-slim
+
+ARG WITH_OCR=0
+ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    SANDBOX_MODE=process ENABLE_OCR=0 SANDBOX_MEM_MB=250
+
+WORKDIR /app
+RUN useradd --create-home --uid 1000 app
+
+COPY requirements-cloud.txt .
+RUN pip install -r requirements-cloud.txt \
+ && if [ "$WITH_OCR" = "1" ]; then pip install "rapidocr>=3.0" "onnxruntime>=1.20" "pillow>=10"; fi
+
+COPY src/ src/
+COPY bot/ bot/
+COPY sandbox/client.py sandbox/client.py
+COPY sandbox/analyzer/ sandbox/analyzer/
+COPY models/ models/
+
+# OCR models are downloaded once at build time (the running service may have a read-only filesystem)
+RUN if [ "$WITH_OCR" = "1" ]; then python -c "import sys; sys.path.insert(0, 'sandbox/analyzer'); import image_ocr; image_ocr._engine()"; fi \
+ && mkdir -p data/collected && chown -R app:app /app
+
+USER app
+EXPOSE 8080
+CMD ["python", "-u", "bot/bot.py"]

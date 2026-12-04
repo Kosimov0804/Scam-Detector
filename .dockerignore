@@ -1,0 +1,17 @@
+.git
+.venv
+.env
+.business_state.json
+data/raw
+data/processed
+data/external
+data/collected/private_*
+data/collected/bot_reports.csv
+sandbox/vm
+tests
+debug
+demo_samples
+notebooks
+results
+docs
+**/__pycache__

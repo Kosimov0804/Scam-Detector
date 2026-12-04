@@ -1,0 +1,20 @@
+# Render Blueprint — Dashboard → New → Blueprint → pick this repository.
+# Free plan: 512 MB RAM, sleeps after 15 min without traffic; Telegram's webhook request wakes it (~1 min).
+services:
+  - type: web
+    name: telegram-spam-detector
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    autoDeploy: true
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN      # you paste it in the Render dashboard; it is never stored in the repo
+        sync: false
+      - key: WEBHOOK_SECRET
+        generateValue: true
+      - key: SANDBOX_MODE
+        value: process
+      - key: SANDBOX_MEM_MB
+        value: "250"
+      - key: ENABLE_OCR             # screenshot OCR needs ~500 MB more than the free plan has
+        value: "0"
