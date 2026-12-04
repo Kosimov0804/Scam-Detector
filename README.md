@@ -67,6 +67,23 @@ for development: files get static analysis in a subprocess on the laptop, and li
 
 Quick check without Telegram: `.venv/bin/python -m src.predictor "your message here"`.
 
+## How links are checked
+
+Every link in a message, screenshot, caption or protected chat goes one of three ways:
+
+| Link | What happens |
+|---|---|
+| 🏛 official government website (`*.gov.uz`, `my.gov.uz`, `soliq.uz`, `lex.uz`, `cbu.uz`, … and other countries' `.gov`) | trusted, not opened — **exact domain match**, so `my-gov.uz`, `gov-kompensatsiya.top`, `soliq.uz.secure-login.xyz` are *not* trusted |
+| 📢 Telegram channel or post (`t.me/<channel>`, `t.me/<channel>/<post>`) | the VM reads the public page: name, ✔️ verified, subscribers, recent posts (or that one post). Every post is scored by the message model and **every link inside the posts is checked too** (one level deep) |
+| 🌐 any other website | URL model + reputation layer, and the page is opened in the sandbox VM |
+
+Bots (`t.me/…bot`) and private invite links are reported but not opened. Up to 5 links per message are checked in parallel.
+
+**Training on links (2026-12-04):** the URL data had almost no legitimate Uzbek sites, so the model flagged real banks
+(`kapitalbank.uz/…/cards/` 99 %). We added the 712 real `.uz` domains of the Tranco top 1M as legitimate URLs (split by
+domain) and extended the reputation list to all of them. False alarms on **unseen** real Uzbek websites: 22.6 % → **0 %**;
+fresh live phishing F1 0.95; look-alikes (`click-uz.top`, `soliq-uz.online`, `my-gov.uz.kompensatsiya.click`) still caught.
+
 ## Chat protection for all your chats (Telegram Chat Automation)
 
 Telegram → Settings → **Telegram Business → Chatbots** → add the bot and choose which chats it may see
@@ -119,7 +136,7 @@ Full tables: `results/text_experiments.md` and `results/url_experiments.md` (reg
 |---|---|---|
 | Messages (72k msgs: EN + RU + UZ Latin/Cyrillic) | own MLP, 2 hidden layers (128, 32), dropout 0.5; threshold = ≤ 1 % false alarms on validation | model: precision **0.987**, recall 0.962, F1 0.974, false alarms **0.86 %** |
 | Whole bot (model + reputation + rules) | — | false alarms **0.80 %**, spam caught **97.2 %**; unseen Uzbek scam templates **201/202** |
-| Links (12,029 URLs) | own MLP + live URLs we collected + reputation layer | F1 **0.94**; fresh live phishing F1 **0.95** |
+| Links (14,165 URLs incl. 2,136 real Uzbek) | own MLP + live URLs we collected + reputation layer + government allowlist | F1 **0.94**; fresh live phishing F1 **0.95**; unseen real Uzbek sites: **0 %** false alarms |
 | Chat screenshots (`tests/eval_screenshots.py`) | parser + per-message scoring + read ticks | **6/6** (before the fixes: 3/5, both safe group chats were false alarms) |
 
 Data experiments (same test set): SMS data only F1 0.72 · English only 0.86 · without the smishing + Uzbek scam files 0.91 ·

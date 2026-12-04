@@ -4,6 +4,7 @@ Sandbox HTTP API — runs INSIDE the VM as an unprivileged user.
   GET  /health                         -> {"ok": true}
   POST /analyze/file   (raw bytes)     header X-Filename: original name
   POST /analyze/url    {"url": "..."}
+  POST /analyze/telegram {"url": ...}  public Telegram channel / post: title, subscribers, recent posts + their links
   POST /analyze/image  (raw bytes)     OCR of a chat screenshot -> text lines + positions + bubble colours
 
 Every request must carry  X-Sandbox-Token: <token>  (shared secret created
@@ -61,6 +62,9 @@ class H(BaseHTTPRequestHandler):
                 if self.path == "/analyze/image":
                     from image_ocr import ocr_image
                     return self._send(200, ocr_image(body))
+                if self.path == "/analyze/telegram":
+                    from url_inspector import inspect_telegram
+                    return self._send(200, inspect_telegram(json.loads(body)["url"]))
                 if self.path == "/analyze/url":
                     from url_inspector import inspect_url
                     return self._send(200, inspect_url(json.loads(body)["url"]))

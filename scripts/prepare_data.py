@@ -262,20 +262,43 @@ def build_url_dataset():
             pass
     n_bad = len(live)
     with zipfile.ZipFile(RAW / "tranco_top1m.zip") as z:
-        top = pd.read_csv(io.BytesIO(z.read(z.namelist()[0])), header=None, nrows=100000)[1].tolist()
+        full = pd.read_csv(io.BytesIO(z.read(z.namelist()[0])), header=None, names=["rank", "domain"])
+    top = full.domain[:100000].tolist()
     doms = top[:20000]
-    # reputation list used at prediction time (src/predictor.py): popular domains get their score capped
+    uz_all = full[full.domain.str.endswith(".uz")]
+    # reputation list used at prediction time (src/predictor.py): popular domains get their score capped.
+    # Country sites rank low worldwide, so ALL .uz domains of the Tranco top 1M are included too.
     (ROOT / "models").mkdir(exist_ok=True)
     import gzip
+    rep = full[:100000]
+    rep = pd.concat([rep, uz_all[uz_all["rank"] > 100000]])
     with gzip.open(ROOT / "models" / "popular_domains.txt.gz", "wt") as f:
-        f.write("\n".join(top))
-    log(f"- saved reputation list: Tranco top {len(top)} domains -> models/popular_domains.txt.gz")
+        f.write("\n".join(f"{d}\t{r}" for r, d in zip(rep["rank"], rep.domain)))
+    log(f"- saved reputation list: Tranco top 100k + {int((uz_all['rank'] > 100000).sum())} more .uz domains "
+        f"from the top 1M -> models/popular_domains.txt.gz")
     random.seed(SEED)
     paths = ["", "", "", "about", "news/2026/11/article-12345", "search?q=telegram", "login", "account/settings", "products/item/88231", "help/faq"]
     live += [(f"https://{random.choice(['', 'www.'])}{d}/{random.choice(paths)}", 0, "tranco_benign") for d in random.sample(doms, max(n_bad, 300))]
     live = pd.DataFrame(live, columns=["url", "label", "source"])
     live["split"] = "live"
     log(f"- live collection: {n_bad} malicious URLs (OpenPhish/URLhaus) + {(live.label == 0).sum()} benign (Tranco top sites)")
+
+    # Real Uzbek websites (Tranco top-1M .uz domains: banks, shops, news, universities, state services) as
+    # LEGITIMATE examples. Without them the model learned "bank / card in a URL = phishing" and flagged
+    # kapitalbank.uz. Split BY DOMAIN, so the test set only has Uzbek sites never seen in training.
+    UZ_PATHS = ["", "uz", "ru", "en", "oz", "uz/news/2026/12/04/yangilik-123", "ru/about", "uz/physical/cards/",
+                "ru/credits/microloan", "uz/services", "oz/contacts", "uz/vacancies", "ru/product/12345", "uz/login",
+                "ru/promo/akciya-dekabr", "uz/page/faq", "news/12345", "uz/branches", "ru/deposits", "uz/online-services"]
+    rng_uz = random.Random(SEED)
+    uz_rows = []
+    for d in uz_all.domain:
+        r = rng_uz.random()
+        split = "test" if r < 0.15 else "val" if r < 0.30 else "train"
+        for path in ["", *rng_uz.sample(UZ_PATHS[1:], 2)]:
+            uz_rows.append((f"https://{rng_uz.choice(['', 'www.'])}{d}/{path}", 0, "uz_benign", split))
+    uz_df = pd.DataFrame(uz_rows, columns=["url", "label", "source", "split"])
+    log(f"- real Uzbek websites as legitimate URLs: {len(uz_all)} .uz domains -> {len(uz_df)} URLs (split by domain)")
+    base = pd.concat([base, uz_df], ignore_index=True)
 
     df = pd.concat([base, live], ignore_index=True)
     df["url"] = df.url.map(normalise_url)

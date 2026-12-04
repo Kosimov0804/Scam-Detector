@@ -37,7 +37,8 @@ import business  # noqa: E402  (bot/business.py)
 from src.chat_screenshot import chat_findings  # noqa: E402,F401  (used by business.py)
 from src.chat_screenshot import (LOOKALIKE, SCAM_EXPLAIN, add_link_checks, analyze_chat, chat_urls,  # noqa: E402
                                  is_bot_report, ocr_fixed_url, parse_chat)
-from src.predictor import DANGEROUS, ORDER, SAFE, SUSPICIOUS, Predictor  # noqa: E402
+from src.predictor import (ASK_RE, CODE_ASK_RE, DANGEROUS, ORDER, SAFE, SUSPICIOUS, Predictor,  # noqa: E402
+                           government_site, telegram_link)
 
 
 def load_env():
@@ -84,7 +85,7 @@ def bar(p: float) -> str:
 MAX_LINKS = 5
 
 
-async def vm_check_links(urls: list[str], from_ocr: bool = False) -> list[dict]:
+async def vm_check_links(urls: list[str], from_ocr: bool = False, depth: int = 0) -> list[dict]:
     """Open EVERY link (up to MAX_LINKS) inside the sandbox VM, in parallel threads.
     from_ocr: if a link read from a screenshot points to a domain that doesn't exist but a corrected
     version (OCR confusions 0/o, 1/l, rn/m ...) is a popular site, check the corrected link instead."""
@@ -92,6 +93,15 @@ async def vm_check_links(urls: list[str], from_ocr: bool = False) -> list[dict]:
         return []
 
     async def one(url):
+        gov = government_site(url)
+        if gov:                                            # official government website: trusted, not opened
+            return {"url": url, "result": {"url": url, "kind": "gov", "verdict": "LOW_RISK", "gov": gov, "findings": []}}
+        tg = telegram_link(url)
+        if tg and tg["kind"] in ("channel", "post"):
+            return {"url": url, "result": await check_telegram(url, depth)}
+        if tg:                                             # bots / invites / stickers: not opened
+            return {"url": url, "result": {"url": url, "kind": "tg_" + tg["kind"], "verdict": "LOW_RISK", "findings": [],
+                                           "name": tg.get("name")}}
         try:
             res = await asyncio.to_thread(SANDBOX.analyze_url, url)
         except Exception as e:
@@ -108,6 +118,142 @@ async def vm_check_links(urls: list[str], from_ocr: bool = False) -> list[dict]:
         return item
 
     return list(await asyncio.gather(*(one(u) for u in urls[:MAX_LINKS])))
+
+
+async def check_telegram(url: str, depth: int = 0) -> dict:
+    """Open a public Telegram channel / post in the VM, score every post with our model and check the links
+    inside the posts (same rules: government allowlist, VM). Links to other channels are not followed further."""
+    try:
+        tg = await asyncio.to_thread(SANDBOX.analyze_telegram, url)
+    except Exception as e:  # noqa: BLE001
+        return {"url": url, "kind": "telegram", "verdict": "LOW_RISK", "error": str(e)[:100], "findings": []}
+    res = {"url": url, "kind": "telegram", "tg_kind": tg.get("kind"), "title": tg.get("title") or "",
+           "verified": tg.get("verified"), "subscribers": tg.get("subscribers"), "findings": [], "posts_checked": 0,
+           "flagged_posts": [], "links": [], "verdict": "LOW_RISK"}
+    if "error" in tg:
+        res["error"] = tg["error"]
+        return res
+    worst = "LOW_RISK"
+    name = (telegram_link(url) or {}).get("name", "").lower()
+    post_links = []
+    verified = bool(tg.get("verified"))
+    for p in tg.get("posts", []):
+        text = p.get("text", "")
+        if len(text.split()) >= 3:
+            res["posts_checked"] += 1
+            r = PRED.analyze_text(text)
+            # Channel posts are announcements: promotional style is normal there. A post counts only with a real
+            # scam signal (asks for codes / personal data, pushes an app file or a bot), and for VERIFIED channels
+            # only the hard signals count (codes, malware files); dangerous links are judged below by the VM.
+            hard = bool(CODE_ASK_RE.search(text) or r["risky_files"])
+            soft = bool(ASK_RE.search(text) or r["bots"])
+            flagged = hard or (not verified and soft and r["spam_prob"] >= 0.98)
+            if flagged:
+                v = DANGEROUS if hard else SUSPICIOUS
+                res["flagged_posts"].append({"id": p["id"], "verdict": v, "text": text[:160],
+                                             "reason": (r["reasons"] or [""])[0]})
+                worst = max(worst, v, key=lambda x: RANKV.get(x, 0))
+        for l in p.get("links", []):
+            t = telegram_link(l)
+            if t and t.get("name", "").lower() == name:   # links between posts of the same channel
+                continue
+            if l not in post_links:
+                post_links.append(l)
+    if depth == 0 and post_links:                          # links inside the posts: check them too (one level deep)
+        res["links"] = await vm_check_links(post_links[:MAX_LINKS], depth=1)
+        for item in res["links"]:
+            worst = max(worst, item["result"].get("verdict", "LOW_RISK"), key=lambda v: RANKV.get(v, 0))
+    elif post_links:
+        res["links_not_followed"] = len(post_links)
+    res["verdict"] = worst
+    n_flag = len(res["flagged_posts"])
+    if n_flag:
+        res["findings"].append({"score": 3 if worst == SUSPICIOUS else 6,
+                                "finding": f"{n_flag} of {res['posts_checked']} checked posts look like spam/scam"})
+    for item in res["links"]:
+        v = item["result"].get("verdict")
+        if v in (SUSPICIOUS, DANGEROUS):
+            res["findings"].append({"score": 3 if v == SUSPICIOUS else 6,
+                                    "finding": f"a post links to {item['url'][:60]} — {v.lower()} in the sandbox VM"})
+    return res
+
+
+RANKV = {"LOW_RISK": 0, "SAFE": 0, "UNCHECKED": 0, SUSPICIOUS: 1, DANGEROUS: 2}
+
+
+def trusted_link(d: dict) -> bool:
+    """A checked link we trust: official government site, verified Telegram channel/post with nothing bad,
+    or a popular website the VM found harmless."""
+    if d.get("kind") == "gov":
+        return True
+    if d.get("kind") == "telegram":
+        return bool(d.get("verified")) and d.get("verdict") == "LOW_RISK"
+    return d.get("verdict") == "LOW_RISK" and bool(PRED.popular.get(_reg(d.get("url", ""))))
+
+
+def _reg(url: str) -> str:
+    from src.predictor import registered_domain
+    from urllib.parse import urlparse as _u
+    return registered_domain((_u(url).hostname or "").lower())
+
+
+def settle(r: dict, deep: list[dict]) -> dict:
+    """If the ONLY reason for suspicion was 'medium score + contains a link' and every link turned out to be
+    trusted, the message is fine."""
+    if r.get("link_only_suspicion") and deep and len(deep) == len(r["urls"]) and all(trusted_link(d) for d in deep):
+        return {**r, "verdict": SAFE, "reasons": ["all links were checked and are trusted"]}
+    return r
+
+
+def link_lines(d: dict, whose: str = "", indent: str = "") -> list[str]:
+    """How one checked link is shown in every reply (direct messages, screenshots, chat protection)."""
+    url = d.get("url", "")
+    kind = d.get("kind")
+    if kind == "gov":
+        return [f"{indent}🏛 <code>{esc(url[:70])}</code>{whose} — <b>official government website</b> ({esc(d['gov'])}), trusted"]
+    if kind == "tg_bot":
+        return [f"{indent}🤖 <code>{esc(url[:70])}</code>{whose} — opens a Telegram bot (@{esc(d.get('name') or '')}); "
+                "never share codes, phone number or card data with bots"]
+    if kind == "tg_invite":
+        return [f"{indent}🔒 <code>{esc(url[:70])}</code>{whose} — private invite link, I can't look inside; join only if you trust the sender"]
+    if kind and kind.startswith("tg_"):
+        return [f"{indent}🔗 <code>{esc(url[:70])}</code>{whose} — Telegram link"]
+    if kind == "telegram":
+        what = {"post": "Telegram post", "user_or_group": "Telegram account / group"}.get(d.get("tg_kind"), "Telegram channel")
+        head = f"{indent}📢 <b>{what}</b> <code>{esc(url[:70])}</code>{whose}"
+        if d.get("error"):
+            return [head, f"{indent}   could not open it: {esc(d['error'][:80])}"]
+        info = " · ".join(x for x in [f"“{esc(d['title'][:50])}”" if d.get("title") else "",
+                                      "✔️ verified" if d.get("verified") else "",
+                                      f"{esc(d['subscribers'])} subscribers" if d.get("subscribers") else ""] if x)
+        out = [head] + ([f"{indent}   {info}"] if info else [])
+        if d.get("posts_checked"):
+            fp = d["flagged_posts"]
+            out.append(f"{indent}   checked {d['posts_checked']} post(s): " + (f"<b>{len(fp)} look like spam/scam</b>" if fp else "no spam/scam found"))
+            for p in fp[:3]:
+                out.append(f"{indent}   {ICON.get(p['verdict'], '⚠️')} post {esc(p['id'])}: <i>{esc(p['text'][:90])}</i>")
+        elif d.get("tg_kind") != "user_or_group":
+            out.append(f"{indent}   no public posts to check")
+        if d.get("links"):
+            out.append(f"{indent}   links inside the posts:")
+            for item in d["links"]:
+                out += link_lines(item["result"], indent=indent + "     ")
+        out.append(f"{indent}   verdict: {ICON.get(d.get('verdict'), '')} {d.get('verdict')}")
+        return out
+    # normal website opened in the VM
+    out = [f"{indent}🧪 <b>Sandbox VM opened</b> <code>{esc(url[:70])}</code>{whose}"]
+    if d.get("dns_failed"):
+        return out + [f"{indent}   this domain does not exist (typo, taken down, or unreadable text)"]
+    if "error" in d:
+        return out + [f"{indent}   could not open it: {esc(str(d['error'])[:80])}"]
+    if d.get("final_url") and d["final_url"] != url:
+        out.append(f"{indent}   ↪ ends at <code>{esc(d['final_url'][:70])}</code>")
+    if d.get("title"):
+        out.append(f"{indent}   page title: “{esc(html.unescape(d['title'])[:60])}”")
+    for f in [f for f in d.get("findings", []) if f["score"] > 0][:4]:
+        out.append(f"{indent}   • {esc(f['finding'])}")
+    out.append(f"{indent}   verdict: {ICON.get(d.get('verdict'), '')} {d.get('verdict')}")
+    return out
 
 
 async def deep_check_urls(urls: list[dict]) -> list[dict]:
@@ -134,18 +280,7 @@ def render_text_result(r: dict, deep: list[dict]) -> str:
     if r["reasons"]:
         lines += ["", "<b>Why:</b>"] + [f"• {esc(x)}" for x in r["reasons"][:6]]
     for d in deep:
-        lines += ["", f"🧪 <b>Sandbox VM opened</b> <code>{esc(d.get('url', '')[:60])}</code>"]
-        if "error" in d:
-            lines.append(f"   could not check: {esc(d['error'])}")
-            continue
-        if d.get("final_url") and d["final_url"] != d.get("url"):
-            lines.append(f"   ↪ ends at <code>{esc(d['final_url'][:70])}</code>")
-        if d.get("title"):
-            lines.append(f"   page title: “{esc(html.unescape(d['title'])[:60])}”")
-        for f in d.get("findings", [])[:5]:
-            if f["score"] > 0 or not d.get("findings"):
-                lines.append(f"   • {esc(f['finding'])}")
-        lines.append(f"   sandbox verdict: {ICON.get(d['verdict'], '')} {d['verdict']}")
+        lines += [""] + link_lines(d)
     lines += ["", f"💡 {ADVICE[v]}"]
     return "\n".join(lines)
 
@@ -216,6 +351,7 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if r["urls"] and SANDBOX.mode != "local":
         wait = await reply(msg, "🔎 checking the link(s) inside the sandbox VM…")
     deep = await deep_check_urls(r["urls"])
+    r = settle(r, deep)
     out = render_text_result(r, deep)
     if wait:
         await edit(wait, out)
@@ -378,23 +514,11 @@ def render_chat_result(r: dict) -> str:
         res = l.get("result") or {}
         url = l.get("checked_url") or l["url"]
         whose = " (a link you sent)" if l.get("side") == "you" else ""
-        lines += ["", f"🧪 <b>Sandbox VM opened</b> <code>{esc(url[:70])}</code>{whose}"]
+        lines.append("")
         if l.get("ocr_fixed"):
-            lines.append(f"   ℹ️ the picture showed <code>{esc(l['url'][:60])}</code> — that domain doesn't exist, "
+            lines.append(f"ℹ️ the picture showed <code>{esc(l['url'][:60])}</code> — that domain doesn't exist, "
                          f"so it was a reading error; I checked the real link instead")
-        if res.get("dns_failed"):
-            lines.append("   this domain does not exist (typo, taken down, or unreadable text)")
-            continue
-        if "error" in res:
-            lines.append(f"   could not open it: {esc(str(res['error'])[:80])}")
-            continue
-        if res.get("final_url") and res["final_url"] != url:
-            lines.append(f"   ↪ ends at <code>{esc(res['final_url'][:70])}</code>")
-        if res.get("title"):
-            lines.append(f"   page title: “{esc(html.unescape(res['title'])[:60])}”")
-        for f in [f for f in res.get("findings", []) if f["score"] > 0][:4]:
-            lines.append(f"   • {esc(f['finding'])}")
-        lines.append(f"   sandbox verdict: {ICON.get(res.get('verdict'), '')} {res.get('verdict')}")
+        lines += link_lines({**res, "url": url}, whose)
     if r.get("own_only"):
         lines += ["", "<b>What I read:</b>"] + [f"🧑 you: <i>{esc(m['text'][:140])}</i>" for m in chat["messages"][:8]]
         return "\n".join(lines + ["", "💡 I only judge messages written by other people. Links you sent were still opened in the sandbox VM."])

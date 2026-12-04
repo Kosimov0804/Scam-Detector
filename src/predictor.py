@@ -8,6 +8,7 @@ verdict that the bot can show:  SAFE / SUSPICIOUS / DANGEROUS + reasons.
 """
 import gzip
 import pathlib
+from urllib.parse import urlparse
 
 import numpy as np
 import scipy.sparse as sp
@@ -44,6 +45,54 @@ FORM_SERVICES = {"forms.gle": "Google Form", "docs.google.com": "Google Docs/For
 TWO_LEVEL = {"co.uk", "com.au", "co.jp", "com.tr", "com.br", "co.in", "com.uz", "org.uz", "gov.uz", "edu.uz", "co.kr"}
 
 
+# Official government websites: trusted, not opened. EXACT domain match (host == d or host ends with "." + d),
+# so look-alikes like my-gov.uz, gov-kompensatsiya.top or soliq.uz.secure-login.xyz are NOT trusted.
+GOV_SUFFIXES = (".gov.uz", ".gov", ".mil", ".gov.uk", ".gov.kz", ".gov.ru", ".gov.tr", ".gov.kg", ".gov.tj",
+                ".gouv.fr", ".gc.ca", ".gov.au", ".europa.eu", ".bund.de")
+GOV_DOMAINS = {  # Uzbek state bodies and services that do not use .gov.uz
+    "gov.uz", "president.uz", "lex.uz", "soliq.uz", "cbu.uz", "senat.uz", "stat.uz", "customs.uz", "iiv.uz",
+    "mudofaa.uz", "mehnat.uz", "mf.uz", "minfin.uz", "uzedu.uz", "edu.uz", "uzbmb.uz", "adliya.uz", "sud.uz",
+    "prokuratura.uz", "mfa.uz", "egov.uz", "uzinfocom.uz", "uzpost.uz", "uzbekistan.travel", "kadastr.uz",
+    "pm.gov.uz", "parliament.gov.uz", "imv.uz", "ombudsman.uz", "gov.ru", "gov.kz", "europa.eu", "un.org"}
+
+
+def government_site(url: str) -> str | None:
+    """Label of an official government website, else None."""
+    host = (urlparse(url if "://" in url else "https://" + url).hostname or "").lower().rstrip(".")
+    if not host:
+        return None
+    if any(host == d or host.endswith("." + d) for d in GOV_DOMAINS):
+        return host
+    if any(host.endswith(sfx) for sfx in GOV_SUFFIXES):
+        return host
+    return None
+
+
+TG_HOSTS = {"t.me", "www.t.me", "telegram.me", "www.telegram.me", "telegram.dog"}
+
+
+def telegram_link(url: str) -> dict | None:
+    """t.me link kind: channel / post / bot / invite / other; None for non-Telegram links."""
+    p = urlparse(url if "://" in url else "https://" + url)
+    if (p.hostname or "").lower() not in TG_HOSTS:
+        return None
+    parts = [x for x in p.path.split("/") if x]
+    if parts and parts[0] == "s":
+        parts = parts[1:]
+    if not parts:
+        return {"kind": "other"}
+    if parts[0].startswith("+") or parts[0] == "joinchat":
+        return {"kind": "invite"}
+    if parts[0].lower() in {"addstickers", "addemoji", "share", "proxy", "socks", "setlanguage", "login", "addlist",
+                            "boost", "giftcode", "invoice", "contact", "addtheme", "iv", "bg", "c"}:
+        return {"kind": "other", "name": parts[0]}
+    if parts[0].lower().endswith("bot"):
+        return {"kind": "bot", "name": parts[0]}
+    if len(parts) >= 2 and parts[1].isdigit():
+        return {"kind": "post", "name": parts[0], "post": int(parts[1])}
+    return {"kind": "channel", "name": parts[0]}
+
+
 def registered_domain(host: str) -> str:
     parts = host.lower().strip(".").split(".")
     if len(parts) >= 3 and ".".join(parts[-2:]) in TWO_LEVEL:
@@ -71,7 +120,10 @@ class Predictor:
         self.popular = {}
         if rep_file.exists():
             with gzip.open(rep_file, "rt") as f:
-                self.popular = {d.strip(): i + 1 for i, d in enumerate(f) if d.strip()}
+                for i, line in enumerate(f):
+                    parts = line.strip().split("\t")
+                    if parts[0]:
+                        self.popular[parts[0]] = int(parts[1]) if len(parts) > 1 else i + 1
         self.u_w = float(self.url_meta.get("lexical_weight", 0.3))
 
     # ------------------------------------------------------------------
@@ -93,6 +145,9 @@ class Predictor:
         """Returns (adjusted probability, note or None)."""
         _, p, host = parse(url)
         reg = registered_domain(host)
+        gov = government_site(url)
+        if gov:
+            return 0.0, f"official government website ({gov})"
         flags = explain(url)
         risky = any("executable" in f or "IP address" in f or "'@'" in f for f in flags)
         if risky:
@@ -124,6 +179,7 @@ class Predictor:
         files = extract_risky_files(raw)
 
         reasons, verdict = [], SAFE
+        link_only = False
 
         def raise_to(v):
             nonlocal verdict
@@ -147,6 +203,7 @@ class Predictor:
             raise_to(SUSPICIOUS)
             what = "asks for personal data / codes" if ASK_RE.search(raw) else "contains a link, bot or file"
             reasons.append(f"text looks somewhat like spam ({p_text:.0%}) and {what}")
+            link_only = not ASK_RE.search(raw) and not files and not bots
         for u in url_res:
             if u["prob"] >= max(0.85, self.url_thr):
                 raise_to(DANGEROUS)
@@ -167,7 +224,7 @@ class Predictor:
         if p_text >= 0.97 and (urls or bots):
             raise_to(DANGEROUS)
 
-        return {"verdict": verdict, "spam_prob": p_text, "text_threshold": self.text_thr, "urls": url_res,
+        return {"verdict": verdict, "link_only_suspicion": link_only and len(reasons) == 1, "spam_prob": p_text, "text_threshold": self.text_thr, "urls": url_res,
                 "bots": sorted(set(bots)), "risky_files": files, "reasons": reasons}
 
 

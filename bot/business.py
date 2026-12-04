@@ -147,6 +147,7 @@ async def on_business_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return                            # never judge your own messages
 
     verdict, reasons, vm_lines, file_line = SAFE, [], [], None
+    link_checked = False
 
     def raise_to(v):
         nonlocal verdict
@@ -156,16 +157,18 @@ async def on_business_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     # text + every link in it (links are opened in the VM)
     if text:
         r = core.PRED.analyze_text(text)
+        deep = await core.deep_check_urls(r["urls"]) if r["urls"] else []
+        r = core.settle(r, deep)
         raise_to(r["verdict"])
-        reasons += r["reasons"]
-        for res in await core.deep_check_urls(r["urls"]) if r["urls"] else []:
+        if r["verdict"] != SAFE:
+            reasons += r["reasons"]
+        for res in deep:
             v = res.get("verdict")
             if v in (SUSPICIOUS, DANGEROUS):
                 raise_to(v)
-            top = "; ".join(f["finding"] for f in res.get("findings", []) if f["score"] > 0)[:160]
-            title = html.unescape(res.get("title") or "")[:60]
-            vm_lines.append(f"🧪 VM opened <code>{core.esc(res.get('url', '')[:60])}</code> → {core.ICON.get(v, '')} {v}"
-                            + (f" · “{core.esc(title)}”" if title else "") + (f"\n   {core.esc(top)}" if top else ""))
+                reasons += [f["finding"] for f in res.get("findings", []) if f.get("score", 0) >= 3][:2]
+            link_checked = True
+            vm_lines += core.link_lines(res)
 
     # (2) every file except pictures is checked in the VM, and you ALWAYS get the result
     if msg.document and not _is_image_document(msg.document):
@@ -203,8 +206,8 @@ async def on_business_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             reasons.insert(0, core.SCAM_EXPLAIN[kind])
         PATTERN_ALERTED.add((key, kind))
 
-    if verdict == SAFE and not file_line:
-        return                            # safe text: silence
+    if verdict == SAFE and not file_line and not link_checked:
+        return                            # safe text without links/files: silence
     event = {"time": dt.datetime.now(), "verdict": verdict, "text": text, "message_id": msg.message_id,
              "reasons": list(dict.fromkeys(reasons)), "vm": vm_lines, "file": file_line}
     async with LOCKS[key]:                # one card per chat, updated in order
@@ -213,7 +216,7 @@ async def on_business_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 def _card_text(contact_html: str, events: list[dict]) -> str:
     worst = max(events, key=lambda e: RANK.get(e["verdict"], 0))["verdict"]
-    head = {DANGEROUS: "⛔ <b>Likely SCAM</b>", SUSPICIOUS: "⚠️ <b>Suspicious</b>", SAFE: "📎 <b>File check</b>"}[worst]
+    head = {DANGEROUS: "⛔ <b>Likely SCAM</b>", SUSPICIOUS: "⚠️ <b>Suspicious</b>", SAFE: "🔎 <b>Checked — no threats found</b>"}[worst]
     flagged = [e for e in events if e["verdict"] != SAFE]
     lines = [f"🛡 {head} — your chat with <b>{contact_html}</b>"]
     if len(events) > 1:

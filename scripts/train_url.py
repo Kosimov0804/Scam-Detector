@@ -93,9 +93,11 @@ kw = dict(hidden=(128, 32), dropout=0.5, patience=3) if "(128,32)" in best_so_fa
 run(9, best_so_far["approach"], "DATA: + live URLs collected today", cls(epochs=EP, verbose=False, **kw), B, ytr=yaug, Xtr=Xaug)
 
 own = [r for r in rows if "(own)" in r["approach"]]
-# selection: validation F1, but prefer the live-data model when it is within 0.5% on val (it is fresher)
+# Selection rule (deployment requirement): phishing changes every day, so the DEPLOYED model must include the
+# URLs we collected live. Step 1: choose the architecture by validation F1 (#3-#8). Step 2: deploy that
+# architecture retrained with the live URLs (#9), unless that costs more than 2 % validation F1.
 best = max(own, key=lambda r: (r["val_f1"]))
-if rows[-1]["val_f1"] >= best["val_f1"] - 0.005:
+if rows[-1]["val_f1"] >= best["val_f1"] - 0.02:
     best = rows[-1]
 model, pva = trained[best["#"]]
 thr = best_threshold(va.label.values, pva)
@@ -107,6 +109,20 @@ final_test = report(te.label.values, model.predict_proba(B["te"]), thr)
 final_live = report(liveB.label.values, model.predict_proba(B["B"]), thr)
 print(f"\nSELECTED #{best['#']} {best['approach']} {best['what_changed']} thr={thr}\n test {final_test}\n live {final_live}")
 
+# data-version experiment: same model without the real Uzbek websites (measured on the SAME test set)
+nouz = (tr.source != "uz_benign").values
+if (~nouz).any():
+    Xn = sp.vstack([B["tr"][nouz], B["A"]], format="csr")
+    yn = np.concatenate([tr.label.values[nouz], liveA.label.values])
+    run(10, best["approach"], "DATA: without real Uzbek websites", cls(epochs=EP, verbose=False, **kw), B, ytr=yn, Xtr=Xn)
+    rows[-1]["selected"] = ""
+    m10 = trained[10][0]
+    uzte = (te.source == "uz_benign").values
+    for name_, mm in (("selected", model), ("without Uzbek data", m10)):
+        fa = float((mm.predict_proba(B["te"][uzte]) >= thr).mean())
+        print(f"false alarms on UNSEEN real Uzbek websites ({uzte.sum()} URLs), {name_}: {fa:.1%}")
+        final_test[f"uz_false_alarm_{'selected' if name_ == 'selected' else 'without_uz'}"] = round(fa, 4)
+
 save_model(MOD / "url_model.npz", model, {"task": "url phishing", "experiment": best, "threshold": thr,
                                           "test_report": final_test, "live_report": final_live,
                                           "lexical_weight": 0.3, "trained": time.strftime("%Y-%m-%d %H:%M")})
@@ -117,7 +133,9 @@ md = ["# URL model — experiments", "",
       f"train {len(tr)}, val {len(va)}, test {len(te)} (2021 dataset) + live set collected by us: {len(live)} URLs "
       f"(half A may be used for training in #9, half B = {len(liveB)} is ONLY used for evaluation).", "",
       tab.to_markdown(index=False), "",
-      f"**Selected:** #{best['#']} {best['approach']} — {best['what_changed']}, threshold {thr}.", "",
+      f"**Selected:** #{best['#']} {best['approach']} — {best['what_changed']}, threshold {thr}. "
+      "Rule: best architecture by validation F1, deployed retrained on the live URLs (phishing drifts daily) unless "
+      "that costs > 2 % validation F1.", "",
       "```", json.dumps({"test": final_test, "live": final_live}, indent=1), "```"]
 (RES / "url_experiments.md").write_text("\n".join(md) + "\n")
 (RES / "url_experiments.json").write_text(json.dumps({"rows": rows, "selected": best, "threshold": thr}, indent=1))

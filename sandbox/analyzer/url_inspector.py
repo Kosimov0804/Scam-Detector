@@ -152,3 +152,135 @@ if __name__ == "__main__":
     import json
     import sys
     print(json.dumps(inspect_url(sys.argv[1]), indent=1, default=str))
+
+
+# ---------------------------------------------------------------------------
+# Telegram channels / posts (public preview pages t.me/s/<channel>, t.me/<channel>/<id>?embed=1)
+# ---------------------------------------------------------------------------
+from html.parser import HTMLParser  # noqa: E402
+from urllib.parse import parse_qs  # noqa: E402
+
+TG_HOSTS = {"t.me", "www.t.me", "telegram.me", "www.telegram.me", "telegram.dog"}
+_RESERVED = {"s", "joinchat", "addstickers", "addemoji", "share", "proxy", "socks", "setlanguage", "login",
+             "addlist", "boost", "giftcode", "invoice", "contact", "addtheme", "iv", "bg", "c"}
+
+
+def telegram_target(url: str) -> dict | None:
+    """Classify a t.me link: channel / post / bot / invite / other. None if it is not a Telegram link."""
+    u = url if re.match(r"^[a-z]+://", url, re.I) else "https://" + url
+    p = urlparse(u)
+    if (p.hostname or "").lower() not in TG_HOSTS:
+        return None
+    parts = [x for x in p.path.split("/") if x]
+    if not parts:
+        return {"kind": "other"}
+    if parts[0].startswith("+") or parts[0] == "joinchat":
+        return {"kind": "invite"}
+    if parts[0] == "s" and len(parts) >= 2:
+        parts = parts[1:]
+    if parts[0].lower() in _RESERVED:
+        return {"kind": "other", "name": parts[0]}
+    name = parts[0]
+    if name.lower().endswith("bot"):
+        return {"kind": "bot", "name": name}
+    if len(parts) >= 2 and parts[1].isdigit():
+        return {"kind": "post", "name": name, "post": int(parts[1])}
+    return {"kind": "channel", "name": name}
+
+
+class _TgParser(HTMLParser):
+    """Collects channel header + every post's text and links from a Telegram preview page."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.posts, self.cur, self.depth, self.text_depth = [], None, 0, None
+        self.title, self.verified, self.description, self.counters = "", False, "", {}
+        self._grab, self._counter_val = None, None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        cls = a.get("class", "") or ""
+        if tag == "div":
+            self.depth += 1
+        if "tgme_widget_message " in cls + " " and a.get("data-post"):
+            self.cur = {"id": a["data-post"], "text": "", "links": []}
+            self.posts.append(self.cur)
+        if tag == "div" and "tgme_widget_message_text" in cls and self.cur is not None:
+            self.text_depth = self.depth
+        if tag == "a" and self.cur is not None and a.get("href"):
+            href = a["href"]
+            if href.startswith(("http://", "https://")) and href not in self.cur["links"]:
+                if self.text_depth is not None or "tgme_widget_message_link_preview" in cls:
+                    self.cur["links"].append(href)
+        if tag == "br" and self.text_depth is not None and self.cur is not None:
+            self.cur["text"] += "\n"
+        if "verified-icon" in cls:
+            self.verified = True
+        if "tgme_channel_info_header_title" in cls or "tgme_page_title" in cls or \
+                ("tgme_widget_message_owner_name" in cls and not self.title):
+            self._grab = "title"
+        elif "tgme_channel_info_description" in cls or "tgme_page_description" in cls:
+            self._grab = "description"
+        elif "counter_value" in cls:
+            self._grab = "counter_value"
+        elif "counter_type" in cls:
+            self._grab = "counter_type"
+
+    def handle_endtag(self, tag):
+        if tag == "div":
+            if self.text_depth is not None and self.depth == self.text_depth:
+                self.text_depth = None
+            if self._grab in ("title", "description"):
+                self._grab = None
+            self.depth -= 1
+        if tag == "span" and self._grab in ("counter_value", "counter_type"):
+            self._grab = None
+        if tag == "a" and self._grab == "title" and self.title:
+            self._grab = None
+
+    def handle_data(self, data):
+        if self.text_depth is not None and self.cur is not None:
+            self.cur["text"] += data
+        if self._grab == "title" and not self.title:
+            self.title = data.strip()
+        elif self._grab == "description":
+            self.description += data
+        elif self._grab == "counter_value":
+            self._counter_val = data.strip()
+        elif self._grab == "counter_type" and self._counter_val:
+            self.counters[data.strip()] = self._counter_val
+            self._counter_val = None
+
+
+def inspect_telegram(url: str, max_posts: int = 10, timeout: float = 12.0) -> dict:
+    t = telegram_target(url)
+    out = {"url": url, "telegram": t or {}, "kind": (t or {}).get("kind", "other")}
+    if not t or t["kind"] in ("invite", "other", "bot"):
+        return out
+    s = requests.Session()
+    s.headers.update({"User-Agent": UA, "Accept-Language": "en"})
+    page = (f"https://t.me/{t['name']}/{t['post']}?embed=1&mode=tme" if t["kind"] == "post"
+            else f"https://t.me/s/{t['name']}")
+    try:
+        r = s.get(page, timeout=timeout)
+    except requests.RequestException as e:
+        out["error"] = f"{type(e).__name__}: {str(e)[:100]}"
+        return out
+    if t["kind"] == "channel" and "/s/" not in r.url:
+        out["kind"] = "user_or_group"       # t.me/s/<name> redirects when it is a person / group / private channel
+    p = _TgParser()
+    p.feed(r.text[:3_000_000])
+    posts = [{"id": x["id"], "text": re.sub(r"[ \t]+", " ", x["text"]).strip()[:1500], "links": x["links"][:10]}
+             for x in p.posts]
+    if t["kind"] == "channel":
+        posts = posts[-max_posts:]
+    if out["kind"] == "user_or_group":
+        page_info = _TgParser()
+        try:
+            page_info.feed(s.get(f"https://t.me/{t['name']}", timeout=timeout).text[:1_000_000])
+            p.title, p.description, p.verified = page_info.title, page_info.description, page_info.verified
+        except requests.RequestException:
+            pass
+    out.update({"title": p.title, "verified": p.verified, "description": p.description.strip()[:400],
+                "subscribers": p.counters.get("subscribers") or p.counters.get("members"), "posts": posts})
+    return out

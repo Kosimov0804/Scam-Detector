@@ -65,6 +65,13 @@ class SandboxClient:
         r = requests.post(self.url + "/analyze/image", data=data, timeout=180, headers={"X-Sandbox-Token": self.token})
         return r.json()
 
+    def analyze_telegram(self, url: str) -> dict:
+        """Read a public Telegram channel / post page inside the VM (title, subscribers, posts, links)."""
+        if self.mode == "local":
+            return {"url": url, "error": "Telegram channel inspection only runs inside the VM"}
+        r = requests.post(self.url + "/analyze/telegram", json={"url": url}, timeout=60, headers={"X-Sandbox-Token": self.token})
+        return r.json()
+
     def analyze_url(self, url: str) -> dict:
         if self.mode == "local":
             return {"error": "URL inspection only runs inside the VM (start it with sandbox/vm/start_vm.sh)"}
