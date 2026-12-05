@@ -15,8 +15,13 @@ import io
 import numpy as np
 from PIL import Image
 
+import os
+
 Image.MAX_IMAGE_PIXELS = 40_000_000  # refuse decompression bombs
-MAX_SIDE = 2400
+# memory knobs for small servers (512 MB): OCR_UPSCALE=0 OCR_MAX_SIDE=1600 OCR_THREADS=1
+MAX_SIDE = int(os.environ.get("OCR_MAX_SIDE", "2400"))
+UPSCALE = os.environ.get("OCR_UPSCALE", "1") != "0"
+THREADS = int(os.environ.get("OCR_THREADS", "-1"))
 _ENGINE = None
 
 
@@ -26,8 +31,13 @@ def _engine():
         import logging
         logging.getLogger("RapidOCR").setLevel(logging.ERROR)
         from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR
-        _ENGINE = RapidOCR(params={"Rec.lang_type": LangRec.ESLAV, "Rec.ocr_version": OCRVersion.PPOCRV5,
-                                   "Rec.model_type": ModelType.MOBILE})
+        params = {"Rec.lang_type": LangRec.ESLAV, "Rec.ocr_version": OCRVersion.PPOCRV5, "Rec.model_type": ModelType.MOBILE}
+        if THREADS > 0:                                   # only when set: defaults stay exactly as before
+            params.update({"EngineConfig.onnxruntime.intra_op_num_threads": THREADS,
+                           "EngineConfig.onnxruntime.inter_op_num_threads": 1})
+        if "OCR_MAX_SIDE" in os.environ:
+            params["Global.max_side_len"] = MAX_SIDE
+        _ENGINE = RapidOCR(params=params)
     return _ENGINE
 
 
@@ -82,7 +92,7 @@ def ocr_image(data: bytes) -> dict:
     img.load()
     img = img.convert("RGB")
     scale = 1.0
-    if max(img.size) < 1400:
+    if UPSCALE and max(img.size) < 1400:
         # small screenshots (zoomed-out desktop windows) have tiny text: enlarging 2x makes OCR
         # confuse far fewer characters (google -> g00gle)
         scale = 2.0
