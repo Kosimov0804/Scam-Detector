@@ -26,12 +26,14 @@ import requests
 HERE = pathlib.Path(__file__).resolve().parent
 
 
-def _limits():
+def _limits(cap_address_space: bool = True):
     """Resource limits for one analysis process (POSIX only)."""
     import resource
-    mem = int(os.environ.get("SANDBOX_MEM_MB", "300")) * 1024 * 1024
-    for res, val in ((resource.RLIMIT_AS, mem), (resource.RLIMIT_CPU, 60), (resource.RLIMIT_FSIZE, 50 * 1024 * 1024),
-                     (resource.RLIMIT_NOFILE, 64), (resource.RLIMIT_CORE, 0)):
+    lim = [(resource.RLIMIT_CPU, 60), (resource.RLIMIT_FSIZE, 50 * 1024 * 1024), (resource.RLIMIT_NOFILE, 64),
+           (resource.RLIMIT_CORE, 0)]
+    if cap_address_space:   # OCR's math libraries reserve huge address space they never use -> watched by RSS instead
+        lim.append((resource.RLIMIT_AS, int(os.environ.get("SANDBOX_MEM_MB", "300")) * 1024 * 1024))
+    for res, val in lim:
         try:
             resource.setrlimit(res, (val, val))
         except (ValueError, OSError):
@@ -39,21 +41,59 @@ def _limits():
     os.setsid()
 
 
+def _rss_mb(pid: int) -> int:
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            return int(f.read().split("VmRSS:")[1].split()[0]) // 1024
+    except (OSError, IndexError, ValueError):
+        return 0
+
+
 def _run_process(kind: str, data: bytes, *args, timeout=150) -> dict:
-    with tempfile.TemporaryDirectory(prefix="scan-") as tmp:
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tmp, "TMPDIR": tmp, "LANG": "C.UTF-8"}
-        try:
-            p = subprocess.run([sys.executable, "-I", str(HERE / "analyzer" / "run_one.py"), kind, *args], input=data,
-                               capture_output=True, timeout=timeout, cwd=tmp, env=env, preexec_fn=_limits)
-        except subprocess.TimeoutExpired:
-            return {"error": "analysis took too long and was stopped"}
+    """Run one analysis in a throw-away process. When it exits, ALL its memory is returned to the system."""
+    import threading
+    import time
+    is_ocr = kind == "image"
+    max_rss = int(os.environ.get("OCR_MEM_MB" if is_ocr else "SANDBOX_MEM_MB", "330" if is_ocr else "300"))
+    with tempfile.TemporaryDirectory(prefix="scan-") as tmp:   # temp files are deleted right after
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tmp, "TMPDIR": tmp, "LANG": "C.UTF-8",
+               "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+        env.update({k: v for k, v in os.environ.items() if k.startswith("OCR_")})
+        p = subprocess.Popen([sys.executable, "-I", str(HERE / "analyzer" / "run_one.py"), kind, *args],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=tmp, env=env,
+                             preexec_fn=lambda: _limits(cap_address_space=not is_ocr))
+        killed = {"why": None}
+
+        def watchdog():                    # kill the process if its REAL memory goes over the limit
+            t0 = time.time()
+            while p.poll() is None:
+                if _rss_mb(p.pid) > max_rss:
+                    killed["why"] = f"used more than {max_rss} MB"
+                    p.kill()
+                elif time.time() - t0 > timeout:
+                    killed["why"] = "took too long"
+                    p.kill()
+                time.sleep(0.05)
+        w = threading.Thread(target=watchdog, daemon=True)
+        w.start()
+        out, err = p.communicate(input=data)
+        w.join(1)
+    del data
+    if killed["why"]:
+        return {"error": f"analysis stopped: it {killed['why']}"}
     if p.returncode != 0:
-        tail = p.stderr.decode(errors="replace").strip().splitlines()[-1:] or ["killed"]
+        tail = err.decode(errors="replace").strip().splitlines()[-1:] or ["killed"]
         return {"error": f"analysis process failed ({tail[0][:120]})"}
     try:
-        return json.loads(p.stdout.decode())
+        return json.loads(out.decode())
     except ValueError:
         return {"error": "analysis returned no result"}
+
+
+import threading as _threading
+
+# heavy analyses (files, screenshots) run one at a time, so their memory never stacks up on a 512 MB server
+HEAVY = _threading.Semaphore(int(os.environ.get("SANDBOX_HEAVY_PARALLEL", "1")))
 
 
 class SandboxClient:
@@ -73,7 +113,8 @@ class SandboxClient:
 
     def analyze_file(self, data: bytes, filename: str) -> dict:
         if self.mode == "process":
-            r = _run_process("file", data, filename)
+            with HEAVY:
+                r = _run_process("file", data, filename)
             r["mode"] = "isolated process on the server"
             return r
         if self.mode == "local":
@@ -96,7 +137,8 @@ class SandboxClient:
     def analyze_image(self, data: bytes) -> dict:
         """OCR a screenshot. In the VM by default; local mode runs it in a separate process on the host."""
         if self.mode == "process":
-            return _run_process("image", data, timeout=180)
+            with HEAVY:
+                return _run_process("image", data, timeout=180)
         if self.mode == "local":
             p = subprocess.run([sys.executable, "-I", "-c",
                                 "import sys,json,logging; logging.disable(50); sys.path.insert(0, sys.argv[1]); from image_ocr import ocr_image;"

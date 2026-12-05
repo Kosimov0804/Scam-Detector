@@ -37,6 +37,7 @@ import business  # noqa: E402  (bot/business.py)
 from src.chat_screenshot import chat_findings  # noqa: E402,F401  (used by business.py)
 from src.chat_screenshot import (LOOKALIKE, SCAM_EXPLAIN, add_link_checks, analyze_chat, chat_urls,  # noqa: E402
                                  is_bot_report, ocr_fixed_url, parse_chat)
+from src.predictor import _release_memory as release_memory  # noqa: E402
 from src.predictor import (ASK_RE, CODE_ASK_RE, DANGEROUS, ORDER, SAFE, SUSPICIOUS, Predictor,  # noqa: E402
                            government_site, telegram_link)
 
@@ -472,6 +473,8 @@ async def on_file(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await edit(wait, f"🧪 analysing <code>{esc(name)}</code> inside the sandbox VM…")
     try:
         r = await asyncio.to_thread(SANDBOX.analyze_file, data, name)
+        del data                                           # the file is not kept: free its memory right away
+        release_memory()
     except Exception as e:
         r = {"error": f"sandbox did not answer ({type(e).__name__})"}
     if "error" not in r:  # add name/caption signals the static analyzer can't see
@@ -562,6 +565,8 @@ async def check_screenshot(msg, data: bytes):
             pass
     try:
         ocr = await asyncio.to_thread(SANDBOX.analyze_image, data)
+        del data                                           # the picture is not kept: free its memory right away
+        release_memory()
     except Exception as e:
         ocr = {"error": type(e).__name__}
     if "error" in ocr:

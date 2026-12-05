@@ -10,6 +10,7 @@ OCR engine: RapidOCR (PaddleOCR PP-OCRv5 models on onnxruntime) — reused, not 
 We use the PP-OCRv5 "eslav" recognition model: it reads Latin (English, Uzbek
 Latin with o'/g') AND Cyrillic (Russian, Uzbek Cyrillic) in one pass.
 """
+import gc
 import io
 
 import numpy as np
@@ -35,6 +36,11 @@ def _engine():
         if THREADS > 0:                                   # only when set: defaults stay exactly as before
             params.update({"EngineConfig.onnxruntime.intra_op_num_threads": THREADS,
                            "EngineConfig.onnxruntime.inter_op_num_threads": 1})
+        if "OCR_REC_BATCH" in os.environ:            # small servers: recognise text lines one by one
+            params["Rec.rec_batch_num"] = int(os.environ["OCR_REC_BATCH"])
+            params["Cls.cls_batch_num"] = int(os.environ["OCR_REC_BATCH"])
+        if "OCR_DET_SIDE" in os.environ:             # small servers: smaller working size for the text detector
+            params["Det.limit_side_len"] = int(os.environ["OCR_DET_SIDE"])
         if "OCR_MAX_SIDE" in os.environ:
             params["Global.max_side_len"] = MAX_SIDE
         _ENGINE = RapidOCR(params=params)
@@ -87,6 +93,29 @@ def _tail_ink(arr: np.ndarray, x0: int, y0: int, x1: int, y1: int, fg: list[int]
     return round(float(max(close, proj)), 3)
 
 
+TILE = os.environ.get("OCR_TILE", "0") == "1"
+
+
+def _strips(h: int, w: int):
+    """Tall screenshots are read in overlapping horizontal strips (OCR_TILE=1): each strip is small, so peak memory
+    stays low however tall the screenshot is. Yields (top, bottom, keep_from, keep_to)."""
+    if not TILE or h <= int(w * 1.3):
+        yield 0, h, 0, h
+        return
+    step, overlap = int(w * 1.0), 80
+    top = 0
+    while top < h:
+        bottom = min(h, top + step + overlap)
+        if h - bottom < step * 0.6:     # never leave a thin last strip: the detector would blow it up (min side -> 736 px)
+            bottom = h
+        keep_from = 0 if top == 0 else top + overlap // 2
+        keep_to = h if bottom >= h else bottom - overlap // 2
+        yield top, bottom, keep_from, keep_to
+        if bottom >= h:
+            break
+        top += step
+
+
 def ocr_image(data: bytes) -> dict:
     img = Image.open(io.BytesIO(data))
     img.load()
@@ -100,12 +129,26 @@ def ocr_image(data: bytes) -> dict:
     elif max(img.size) > MAX_SIDE:
         scale = MAX_SIDE / max(img.size)
         img = img.resize((int(img.width * scale), int(img.height * scale)))
+    max_w = int(os.environ.get("OCR_MAX_WIDTH", "0"))
+    if max_w and img.width > max_w:              # small servers: phone screenshots have big text, 720 px is plenty
+        k = max_w / img.width
+        img = img.resize((max_w, int(img.height * k)), Image.LANCZOS)
     arr = np.asarray(img)
-    res = _engine()(arr[:, :, ::-1].copy())  # engine expects BGR
-    lines = []
-    if res is not None and getattr(res, "boxes", None) is not None:
+    del img
+    found = []
+    for top, bottom, keep_from, keep_to in _strips(arr.shape[0], arr.shape[1]):
+        res = _engine()(arr[top:bottom, :, ::-1].copy())  # engine expects BGR
+        if res is None or getattr(res, "boxes", None) is None:
+            continue
         for box, txt, sc in zip(res.boxes, res.txts, res.scores):
-            xs, ys = [p[0] for p in box], [p[1] for p in box]
+            xs, ys = [p[0] for p in box], [p[1] + top for p in box]
+            cy = (min(ys) + max(ys)) / 2
+            if keep_from <= cy < keep_to:          # a line in the overlap is kept by one strip only
+                found.append((xs, ys, txt, sc))
+        del res
+        gc.collect()
+    lines = []
+    for xs, ys, txt, sc in found:
             x0, y0, x1, y1 = int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))
             bg = _bubble_colour(arr, x0, y0, x1, y1)
             fg = _text_colour(arr, x0, y0, x1, y1, bg)

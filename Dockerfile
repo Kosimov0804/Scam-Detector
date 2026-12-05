@@ -1,9 +1,9 @@
 # Telegram Spam & Scam Detector — container image for free cloud servers (Render, Koyeb, Oracle/VPS).
-#   docker build -t spam-bot .                      lite: no screenshot OCR (fits 512 MB)
-#   docker build -t spam-bot --build-arg WITH_OCR=1 .   full: screenshot OCR too (needs ~1 GB)
+#   docker build -t spam-bot .                         with screenshot OCR (slim settings fit 512 MB, see render.yaml)
+#   docker build -t spam-bot --build-arg WITH_OCR=0 .  without OCR (smaller image)
 FROM python:3.12-slim
 
-ARG WITH_OCR=0
+ARG WITH_OCR=1
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
     SANDBOX_MODE=process ENABLE_OCR=0 SANDBOX_MEM_MB=250
 

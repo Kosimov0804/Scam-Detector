@@ -75,7 +75,8 @@ def _ticked_times(times: list[dict]) -> set[int]:
     for i, t in enumerate(times):
         if t.get("tail_ink", 0) >= 0.03 or TICKS_END_RE.search(t["text"]):   # tick glyph right after the time
             out.add(i)
-        elif _valid_time(t["text"]) and widths[i] >= max(base * 1.3, 0.58):   # OCR box swallowed the ticks
+        elif _valid_time(t["text"]) and (widths[i] >= max(base * 1.3, 0.58) or widths[i] >= 0.62):
+            # OCR box swallowed the ticks: wider than other times, or wider than any tick-less time measured (<= 0.57)
             out.add(i)
     return out
 

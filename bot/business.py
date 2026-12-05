@@ -181,6 +181,8 @@ async def on_business_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 f = await core.with_retry(lambda: doc.get_file(read_timeout=60))
                 data = bytes(await core.with_retry(lambda: f.download_as_bytearray(read_timeout=180, connect_timeout=30)))
                 fr = await asyncio.to_thread(core.SANDBOX.analyze_file, data, name)
+                del data                                   # the file is not kept: free its memory right away
+                core.release_memory()
             except Exception as e:  # noqa: BLE001
                 fr = {"verdict": "UNCHECKED", "findings": [{"score": 0, "finding": f"could not download/check it ({type(e).__name__})"}]}
         raw = fr.get("verdict", "UNCHECKED")

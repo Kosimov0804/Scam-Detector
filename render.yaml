@@ -16,5 +16,19 @@ services:
         value: process
       - key: SANDBOX_MEM_MB
         value: "250"
-      - key: ENABLE_OCR             # screenshot OCR needs ~500 MB more than the free plan has
+      # screenshot OCR in a slim mode that fits 512 MB: one screenshot at a time, read in strips at 720 px,
+      # a watchdog kills the OCR process above 300 MB (measured peak 236-258 MB), its memory is freed when it exits
+      - key: ENABLE_OCR
+        value: "1"
+      - key: OCR_TILE
+        value: "1"
+      - key: OCR_UPSCALE
         value: "0"
+      - key: OCR_THREADS
+        value: "1"
+      - key: OCR_MAX_WIDTH
+        value: "720"
+      - key: OCR_DET_SIDE
+        value: "640"
+      - key: OCR_MEM_MB
+        value: "300"
