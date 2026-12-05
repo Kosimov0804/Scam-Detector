@@ -238,6 +238,7 @@ class Predictor:
 
         hard_signal = bool(CODE_ASK_RE.search(raw) or ASK_RE.search(raw) or files or bots)
         return {"verdict": verdict, "link_only_suspicion": link_only and len(reasons) == 1,
+                "asks_data": bool(ASK_RE.search(raw)),
                 "hard_signal": hard_signal, "spam_prob": p_text, "text_threshold": self.text_thr, "urls": url_res,
                 "bots": sorted(set(bots)), "risky_files": files, "reasons": reasons}
 

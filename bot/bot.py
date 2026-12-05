@@ -35,6 +35,8 @@ from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandl
 from client import SandboxClient  # noqa: E402
 import business  # noqa: E402  (bot/business.py)
 from src.chat_screenshot import chat_findings  # noqa: E402,F401  (used by business.py)
+from src.uz import BELGI, FIRIBGARLIK_TURI, SARLAVHA, XAVFSIZ_MASLAHAT, maslahat, sodda, sodda_list  # noqa: E402
+from src.uz import _flags as uz_flags  # noqa: E402
 from src.chat_screenshot import (LOOKALIKE, SCAM_EXPLAIN, add_link_checks, analyze_chat, chat_urls,  # noqa: E402
                                  is_bot_report, ocr_fixed_url, parse_chat)
 from src.predictor import _release_memory as release_memory  # noqa: E402
@@ -163,7 +165,12 @@ async def check_telegram(url: str, depth: int = 0) -> dict:
     if depth == 0 and post_links:                          # links inside the posts: check them too (one level deep)
         res["links"] = await vm_check_links(post_links[:MAX_LINKS], depth=1)
         for item in res["links"]:
-            worst = max(worst, item["result"].get("verdict", "LOW_RISK"), key=lambda v: RANKV.get(v, 0))
+            lv = item["result"].get("verdict", "LOW_RISK")
+            # a news / official channel linking to a popular or government site: page heuristics alone ("suspicious")
+            # don't make the channel bad — only a clearly dangerous result does
+            if lv == SUSPICIOUS and (item["result"].get("kind") == "gov" or PRED.popular.get(_reg(item["url"]))):
+                item["result"]["verdict"] = lv = "LOW_RISK"
+            worst = max(worst, lv, key=lambda v: RANKV.get(v, 0))
     elif post_links:
         res["links_not_followed"] = len(post_links)
     res["verdict"] = worst
@@ -209,55 +216,145 @@ def settle(r: dict, deep: list[dict]) -> dict:
     return r
 
 
+XULOSA = {"LOW_RISK": "✅ xavf topilmadi", SAFE: "✅ xavf topilmadi", SUSPICIOUS: "⚠️ shubhali", DANGEROUS: "⛔ xavfli",
+          "UNCHECKED": "❔ tekshirib bo‘lmadi"}
+MODE_UZ = {"virtual machine": "alohida virtual mashinada (sizning qurilmangizga xavfsiz)",
+           "isolated process on the server": "serverda alohida himoyalangan joyda",
+           "isolated container": "alohida himoyalangan konteynerda",
+           "local (development)": "sinov rejimida"}
+
+
+def batafsil(lines: list[str]) -> str:
+    """Technical details in a collapsed block: one tap opens it, ordinary readers are not overwhelmed."""
+    lines = [l for l in lines if l]
+    if not lines:
+        return ""
+    return "<blockquote expandable>🔎 <b>Batafsil</b>\n" + "\n".join(lines) + "</blockquote>"
+
+
 def link_lines(d: dict, whose: str = "", indent: str = "") -> list[str]:
-    """How one checked link is shown in every reply (direct messages, screenshots, chat protection)."""
+    """How one checked link is shown (inside the Batafsil block) — simple Uzbek."""
     url = d.get("url", "")
     kind = d.get("kind")
+    u = f"<code>{esc(url[:70])}</code>{whose}"
     if kind == "gov":
-        return [f"{indent}🏛 <code>{esc(url[:70])}</code>{whose} — <b>official government website</b> ({esc(d['gov'])}), trusted"]
+        return [f"{indent}🏛 {u} — rasmiy davlat sayti, ishonchli"]
     if kind == "tg_bot":
-        return [f"{indent}🤖 <code>{esc(url[:70])}</code>{whose} — opens a Telegram bot (@{esc(d.get('name') or '')}); "
-                "never share codes, phone number or card data with bots"]
+        return [f"{indent}🤖 {u} — Telegram bot (@{esc(d.get('name') or '')}). Botga telefon raqam, kod yoki karta ma’lumotini bermang"]
     if kind == "tg_invite":
-        return [f"{indent}🔒 <code>{esc(url[:70])}</code>{whose} — private invite link, I can't look inside; join only if you trust the sender"]
+        return [f"{indent}🔒 {u} — yopiq guruh/kanalga taklif. Ichini ko‘ra olmadim; faqat yuboruvchiga ishonsangiz qo‘shiling"]
     if kind and kind.startswith("tg_"):
-        return [f"{indent}🔗 <code>{esc(url[:70])}</code>{whose} — Telegram link"]
+        return [f"{indent}🔗 {u} — Telegram havolasi"]
     if kind == "telegram":
-        what = {"post": "Telegram post", "user_or_group": "Telegram account / group"}.get(d.get("tg_kind"), "Telegram channel")
-        head = f"{indent}📢 <b>{what}</b> <code>{esc(url[:70])}</code>{whose}"
+        what = {"post": "Telegram post", "user_or_group": "Telegram akkaunt / guruh"}.get(d.get("tg_kind"), "Telegram kanal")
+        out = [f"{indent}📢 {what}: {u}"]
         if d.get("error"):
-            return [head, f"{indent}   could not open it: {esc(d['error'][:80])}"]
-        info = " · ".join(x for x in [f"“{esc(d['title'][:50])}”" if d.get("title") else "",
-                                      "✔️ verified" if d.get("verified") else "",
-                                      f"{esc(d['subscribers'])} subscribers" if d.get("subscribers") else ""] if x)
-        out = [head] + ([f"{indent}   {info}"] if info else [])
+            return out + [f"{indent}   ochib bo‘lmadi"]
+        info = " · ".join(x for x in [f"«{esc(d['title'][:50])}»" if d.get("title") else "",
+                                      "✔️ Telegram tasdiqlagan" if d.get("verified") else "",
+                                      f"{esc(d['subscribers'])} obunachi" if d.get("subscribers") else ""] if x)
+        if info:
+            out.append(f"{indent}   {info}")
         if d.get("posts_checked"):
             fp = d["flagged_posts"]
-            out.append(f"{indent}   checked {d['posts_checked']} post(s): " + (f"<b>{len(fp)} look like spam/scam</b>" if fp else "no spam/scam found"))
+            out.append(f"{indent}   {d['posts_checked']} ta post tekshirildi: " +
+                       (f"<b>{len(fp)} tasi firibgarlikka o‘xshaydi</b>" if fp else "firibgarlik topilmadi"))
             for p in fp[:3]:
-                out.append(f"{indent}   {ICON.get(p['verdict'], '⚠️')} post {esc(p['id'])}: <i>{esc(p['text'][:90])}</i>")
+                out.append(f"{indent}   {XULOSA.get(p['verdict'], '⚠️')[:2]} <i>{esc(p['text'][:90])}</i>")
         elif d.get("tg_kind") != "user_or_group":
-            out.append(f"{indent}   no public posts to check")
+            out.append(f"{indent}   ochiq postlar yo‘q")
         if d.get("links"):
-            out.append(f"{indent}   links inside the posts:")
+            out.append(f"{indent}   postlardagi havolalar:")
             for item in d["links"]:
                 out += link_lines(item["result"], indent=indent + "     ")
-        out.append(f"{indent}   verdict: {ICON.get(d.get('verdict'), '')} {d.get('verdict')}")
+        out.append(f"{indent}   xulosa: {XULOSA.get(d.get('verdict'), d.get('verdict'))}")
         return out
-    # normal website opened in the VM
-    out = [f"{indent}🧪 <b>Sandbox VM opened</b> <code>{esc(url[:70])}</code>{whose}"]
+    out = [f"{indent}🌐 {u} — xavfsiz muhitda ochib ko‘rildi"]
     if d.get("dns_failed"):
-        return out + [f"{indent}   this domain does not exist (typo, taken down, or unreadable text)"]
+        return out + [f"{indent}   bunday sayt mavjud emas (xato yozilgan yoki allaqachon yopilgan)"]
     if "error" in d:
-        return out + [f"{indent}   could not open it: {esc(str(d['error'])[:80])}"]
+        return out + [f"{indent}   saytni ochib bo‘lmadi"]
     if d.get("final_url") and d["final_url"] != url:
-        out.append(f"{indent}   ↪ ends at <code>{esc(d['final_url'][:70])}</code>")
+        out.append(f"{indent}   ↪ aslida bu yerga olib boradi: <code>{esc(d['final_url'][:70])}</code>")
     if d.get("title"):
-        out.append(f"{indent}   page title: “{esc(html.unescape(d['title'])[:60])}”")
+        out.append(f"{indent}   sahifa nomi: «{esc(html.unescape(d['title'])[:60])}»")
     for f in [f for f in d.get("findings", []) if f["score"] > 0][:4]:
-        out.append(f"{indent}   • {esc(f['finding'])}")
-    out.append(f"{indent}   verdict: {ICON.get(d.get('verdict'), '')} {d.get('verdict')}")
+        out.append(f"{indent}   • {esc(sodda(f['finding']))}")
+    out.append(f"{indent}   xulosa: {XULOSA.get(d.get('verdict'), d.get('verdict'))}")
     return out
+
+
+def link_reasons(deep: list[dict]) -> list[str]:
+    """English reasons from the checked links (turned into Uzbek by sodda later)."""
+    out = []
+    for d in deep:
+        if d.get("verdict") not in (SUSPICIOUS, DANGEROUS):
+            continue
+        if d.get("kind") == "telegram":
+            out += [f["finding"] for f in d.get("findings", []) if f.get("score", 0) > 0]
+        else:
+            top = "; ".join(f["finding"] for f in d.get("findings", []) if f.get("score", 0) > 0)
+            if top:
+                out.append(f"sandbox VM opened {d.get('url', '')}: {top}")
+    return out
+
+
+def _block(title: str, items: list[str]) -> list[str]:
+    return ["", f"<b>{title}</b>"] + [f"• {esc(x)}" for x in items] if items else []
+
+
+def render_text_result(r: dict, deep: list[dict]) -> str:
+    v = r["verdict"]
+    for d in deep:
+        if "verdict" in d:
+            v = merge_verdict(v, d["verdict"])
+    reasons = list(r["reasons"]) + link_reasons(deep)
+    lines = [SARLAVHA[v]]
+    if v == SAFE:
+        lines += ["", f"💡 {XAVFSIZ_MASLAHAT}"]
+    else:
+        lines += _block("Nega?", sodda_list(reasons))
+        fl = uz_flags(reasons)
+        lines += _block("Nima qilish kerak?", maslahat(v, havola=bool(r["urls"]), fayl=bool(r.get("risky_files")) or fl["fayl"],
+                                                         kod=fl["kod"] or bool(r.get("asks_data")),
+                                                         bot=bool(r.get("bots")), pul=fl["pul"]))
+    det = [f"🤖 Sun’iy intellekt (faqat matn uslubi bo‘yicha): xabar {r['spam_prob']:.0%} firibgarlikka o‘xshaydi"]
+    for d in deep:
+        det += [""] + link_lines(d)
+    lines += ["", batafsil(det)]
+    return "\n".join(lines)
+
+
+def human_size(n: int) -> str:
+    return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{max(n // 1024, 1)} KB"
+
+
+def render_file_result(name: str, r: dict) -> str:
+    if "error" in r:
+        return f"❗ «{esc(name)}» faylini tekshira olmadim. Iltimos, qaytadan yuboring."
+    v = {"LOW_RISK": "LOW_RISK"}.get(r["verdict"], r["verdict"])
+    info = r.get("info", {})
+    lines = [SARLAVHA.get(v, v), f"📄 <code>{esc(name)}</code> · {human_size(info.get('size', 0))}"]
+    if v in (SUSPICIOUS, DANGEROUS):
+        lines += _block("Nega?", sodda_list([f["finding"] for f in r["findings"]], limit=6))
+        lines += _block("Nima qilish kerak?", maslahat(v, fayl=True))
+    elif v == "UNCHECKED":
+        lines += ["", "Fayl juda katta (20 MB dan ortiq) — Telegram botlarga uni yuklab olishga ruxsat bermaydi.",
+                  "💡 Yuboruvchiga ishonmasangiz — ochmang."]
+    else:
+        lines += ["", "Faylda xavfli narsa topilmadi.",
+                  "💡 Bu 100% xavfsiz degani emas: ilovalarni faqat Google Play yoki rasmiy saytdan o‘rnating."]
+    mode = r.get("mode", "")
+    det = [f"🔒 Qayerda tekshirildi: {MODE_UZ.get(mode, 'faqat fayl nomi va izohi bo‘yicha (fayl yuklab olinmadi)')}"]
+    if info.get("package"):
+        det.append(f"📦 Ilova: <code>{esc(info['package'])}</code> «{esc(info.get('app_name') or '')}»")
+    if v in ("LOW_RISK", "UNCHECKED") and r["findings"]:
+        det += [f"• {esc(x)}" for x in sodda_list([f["finding"] for f in r["findings"]])]
+    det.append(f"Xavf balli: {r.get('score', 0)}")
+    if info.get("sha256"):
+        det.append(f"<code>sha256 {info['sha256'][:32]}…</code>")
+    lines += ["", batafsil(det)]
+    return "\n".join(lines)
 
 
 async def deep_check_urls(urls: list[dict]) -> list[dict]:
@@ -270,77 +367,32 @@ def merge_verdict(v: str, sandbox_verdict: str) -> str:
     return sv if sv in ORDER and ORDER[sv] > ORDER[v] else v
 
 
-def render_text_result(r: dict, deep: list[dict]) -> str:
-    v = r["verdict"]
-    for d in deep:
-        if "verdict" in d:
-            v = merge_verdict(v, d["verdict"])
-    lines = [f"{ICON[v]} <b>{TITLE[v]}</b>", "",
-             f"🤖 AI spam score: <code>{bar(r['spam_prob'])}</code> {r['spam_prob']:.0%}"]
-    for u in r["urls"][:5]:
-        lines.append(f"🔗 <code>{esc(u['url'][:70])}</code>\n    phishing score {u['prob']:.0%}" +
-                     (f" — ℹ️ {esc(u['note'])}" if u.get("note") else
-                      f" — {esc('; '.join(u['flags'][:3]))}" if u["flags"] else ""))
-    if r["reasons"]:
-        lines += ["", "<b>Why:</b>"] + [f"• {esc(x)}" for x in r["reasons"][:6]]
-    for d in deep:
-        lines += [""] + link_lines(d)
-    lines += ["", f"💡 {ADVICE[v]}"]
-    return "\n".join(lines)
-
-
-def human_size(n: int) -> str:
-    return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{max(n // 1024, 1)} KB"
-
-
-def render_file_result(name: str, r: dict) -> str:
-    if "error" in r:
-        return f"❗ Could not analyse <b>{esc(name)}</b>: {esc(r['error'])}. Please try again."
-    v = r["verdict"]
-    info = r.get("info", {})
-    lines = [f"{ICON.get(v, '')} <b>{TITLE.get(v, v)}</b>  (risk score {r['score']})",
-             f"📄 <code>{esc(name)}</code> — {esc(info.get('type', '?')).upper()}, {human_size(info.get('size', 0))}",
-             f"🔒 checked: {esc(r.get('mode', '?'))}"]
-    if info.get("package"):
-        lines.append(f"📦 package <code>{esc(info['package'])}</code> “{esc(info.get('app_name') or '')}”")
-    if r["findings"]:
-        lines += ["", "<b>Findings:</b>"] + [f"• {esc(f['finding'])}" for f in r["findings"][:10]]
-    elif v != "UNCHECKED":
-        lines += ["", "No dangerous behaviour found by static analysis."]
-    if info.get("sha256"):
-        lines += ["", f"<code>sha256 {info['sha256'][:32]}…</code>"]
-    lines += ["", "💡 " + (ADVICE[DANGEROUS] if v == DANGEROUS else ADVICE[SUSPICIOUS] if v == SUSPICIOUS else
-                          "I couldn't look inside this file. If you don't trust the sender, don't open it." if v == "UNCHECKED" else
-                          "Low risk does not mean 100% safe — only install apps from Google Play / official sites.")]
-    return "\n".join(lines)
-
-
 # ---------------------------------------------------------------- handlers
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "👋 I check Telegram messages for <b>spam, scams, phishing links and malicious files</b>.\n\n"
-        "• <b>Forward</b> me a suspicious message or paste its text\n"
-        "• Send me a <b>file</b> (.apk, .exe, .zip, .pdf …) — I open it only inside an isolated virtual machine\n"
-        "• Send a <b>screenshot of a chat</b> — I read it and tell you if the person is a scammer\n"
-        "• Reply to a message with /report spam or /report ham to help improve the AI\n"
-        "• <b>Protect all your chats:</b> Settings → Telegram Business → Chatbots → add me. "
-        "I'll warn you here (only you see it) when someone sends you a scam\n"
-        "• /about — how it works", parse_mode=ParseMode.HTML)
+        "👋 Assalomu alaykum! Men Telegramdagi <b>firibgarlik, spam, soxta havola va virusli fayllarni</b> tekshiraman.\n\n"
+        "Menga yuboring:\n"
+        "• <b>shubhali xabarni</b> — forward qiling yoki matnini yozing;\n"
+        "• <b>faylni</b> (.apk, .exe, .zip, .pdf …) — uni xavfsiz joyda ochib tekshiraman;\n"
+        "• <b>havolani</b> — saytni xavfsiz joyda ochib ko‘raman;\n"
+        "• <b>chat skrinshotini</b> — suhbatdosh firibgarmi, aytaman.\n\n"
+        "🛡 <b>Barcha chatlaringizni himoya qilish:</b> Sozlamalar → Telegram Business → Chat-botlar → meni qo‘shing. "
+        "Kimdir sizga firibgarlik xabari yuborsa, shu yerda ogohlantiraman (buni faqat siz ko‘rasiz).\n\n"
+        "ℹ️ /about — bot qanday ishlaydi", parse_mode=ParseMode.HTML)
 
 
 async def about(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    tm, um = PRED.text_meta, PRED.url_meta
-    t, u = tm["test_report"], um["test_report"]
-    sb = "online ✅" if await asyncio.to_thread(SANDBOX.available) else "offline ❌"
+    t, u = PRED.text_meta["test_report"], PRED.url_meta["test_report"]
+    sb = "ishlayapti ✅" if await asyncio.to_thread(SANDBOX.available) else "o‘chiq ❌"
     await update.message.reply_text(
-        "<b>How it works</b>\n"
-        f"1️⃣ Message model: {esc(tm['experiment']['approach'])} ({esc(tm['experiment']['what_changed'])})\n"
-        f"    test F1 {t['f1']:.3f}, precision {t['precision']:.3f}, recall {t['recall']:.3f}\n"
-        f"2️⃣ Link model: {esc(um['experiment']['approach'])} ({esc(um['experiment']['what_changed'])})\n"
-        f"    test F1 {u['f1']:.3f}\n"
-        f"3️⃣ Sandbox VM ({esc(SANDBOX.mode)} mode): {sb}\n"
-        "    opens links and analyses files in a disposable virtual machine\n\n"
-        "Models were written and trained from scratch by our team (IUT AI course, Fall 2026).",
+        "<b>Bot qanday ishlaydi?</b>\n\n"
+        f"1️⃣ <b>Xabarlar</b> — o‘zimiz yaratgan va o‘rgatgan sun’iy intellekt (neyron tarmoq) tekshiradi. "
+        f"Sinovda {t['accuracy']:.0%} aniqlik, oddiy xabarlarni noto‘g‘ri belgilash atigi {t['fpr']:.1%}.\n"
+        f"2️⃣ <b>Havolalar</b> — alohida neyron tarmoq + saytni xavfsiz joyda ochib ko‘rish. Aniqlik {u['accuracy']:.0%}.\n"
+        "3️⃣ <b>Fayllar va skrinshotlar</b> — alohida, himoyalangan joyda ochiladi; qurilmangizga zarar yetmaydi. "
+        f"Holati: {sb}\n\n"
+        "🏛 Rasmiy davlat saytlari (my.gov.uz, soliq.uz …) ishonchli deb belgilanadi.\n\n"
+        "IUT, Sun’iy intellekt kursi loyihasi (2026).",
         parse_mode=ParseMode.HTML)
 
 
@@ -353,7 +405,7 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     log.info("text verdict=%s spam=%.2f urls=%d", r["verdict"], r["spam_prob"], len(r["urls"]))
     wait = None
     if r["urls"] and SANDBOX.mode != "local":
-        wait = await reply(msg, "🔎 checking the link(s) inside the sandbox VM…")
+        wait = await reply(msg, "🔎 Havolani xavfsiz joyda ochib tekshiryapman…")
     deep = await deep_check_urls(r["urls"])
     r = settle(r, deep)
     out = render_text_result(r, deep)
@@ -454,23 +506,23 @@ async def on_file(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             f = await with_retry(lambda: doc.get_file(read_timeout=60))
             data = bytes(await with_retry(lambda: f.download_as_bytearray(read_timeout=120, connect_timeout=30)))
         except NetworkError:
-            await reply(msg, "⚠️ Telegram was too slow sending me the picture. Please send it again.")
+            await reply(msg, "⚠️ Telegram rasmni juda sekin yubordi. Iltimos, qaytadan yuboring.")
             return
         await check_screenshot(msg, data)
         return
     if not await asyncio.to_thread(SANDBOX.available):
-        await reply(msg, "⚠️ Sandbox VM is offline, so I won't touch this file. Admin: run sandbox/vm/start_vm.sh")
+        await reply(msg, "⚠️ Tekshirish xizmati hozir ishlamayapti, shuning uchun faylni ochmadim. Birozdan so‘ng qayta urinib ko‘ring.")
         return
 
-    wait = await reply(msg, f"⬇️ downloading <code>{esc(name)}</code> from Telegram…")
+    wait = await reply(msg, f"⬇️ <code>{esc(name)}</code> faylini olyapman…")
     try:  # stays in memory, never written to the host disk
         f = await with_retry(lambda: doc.get_file(read_timeout=60))
         data = bytes(await with_retry(lambda: f.download_as_bytearray(read_timeout=180, connect_timeout=30)))
     except NetworkError:
-        await edit(wait, f"⚠️ Telegram was too slow sending me <code>{esc(name)}</code>. Please forward it again.")
+        await edit(wait, f"⚠️ Telegram <code>{esc(name)}</code> faylini juda sekin yubordi. Iltimos, qaytadan yuboring.")
         return
 
-    await edit(wait, f"🧪 analysing <code>{esc(name)}</code> inside the sandbox VM…")
+    await edit(wait, f"🧪 <code>{esc(name)}</code> faylini xavfsiz joyda tekshiryapman…")
     try:
         r = await asyncio.to_thread(SANDBOX.analyze_file, data, name)
         del data                                           # the file is not kept: free its memory right away
@@ -503,43 +555,46 @@ def analyze_chat_image(ocr: dict) -> dict:
 def render_chat_result(r: dict) -> str:
     chat, v = r["chat"], r["verdict"]
     if not chat["messages"]:
-        return "🖼 I couldn't read any chat messages in this picture. Send a clearer screenshot of the conversation."
-    title = {SAFE: "No scam signs found in this chat", SUSPICIOUS: "Suspicious chat", DANGEROUS: "Likely SCAM — stop replying"}[v]
+        return "🖼 Bu rasmda chat xabarlarini o‘qiy olmadim. Suhbatning aniqroq skrinshotini yuboring."
+    title = {SAFE: "✅ <b>Bu suhbatda firibgarlik belgilari topilmadi</b>",
+             SUSPICIOUS: "⚠️ <b>Shubhali suhbat — ehtiyot bo‘ling!</b>",
+             DANGEROUS: "⛔ <b>Bu firibgar! Javob yozishni to‘xtating</b>"}[v]
     if r.get("own_only"):
-        title = "These are your own messages — nothing here is a scam against you"
-    lines = [f"{ICON[v]} <b>{title}</b>" + ("" if r.get("own_only") else f"  (risk score {r['score']})")]
-    for note in r.get("notes", []):
-        lines.append(f"⚠️ note: {esc(note)}")
+        title = "✅ <b>Bular sizning o‘z xabarlaringiz — bu yerda sizga qarshi firibgarlik yo‘q</b>"
+    lines = [title]
     if chat.get("contact"):
-        lines.append(f"👤 chat with: <b>{esc(chat['contact'])}</b>")
-    if r["kind"] and v != SAFE:
-        lines += ["", f"🕵️ {esc(SCAM_EXPLAIN[r['kind']])}"]
-    if r["findings"]:
-        lines += ["", "<b>Red flags:</b>"] + [f"• {esc(f['finding'])}" for f in r["findings"][:8]]
+        lines.append(f"👤 Suhbatdosh: <b>{esc(chat['contact'])}</b>")
+    for note in r.get("notes", []):
+        lines.append(f"⚠️ {esc(sodda(note))}")
+    if not r.get("own_only"):
+        if r["kind"] and v != SAFE:
+            lines += ["", f"🕵️ {esc(FIRIBGARLIK_TURI[r['kind']])}"]
+        if v != SAFE:
+            lines += _block("Nega?", sodda_list([f["finding"] for f in r["findings"]], limit=7))
+            fl = uz_flags([f["finding"] for f in r["findings"]])
+            lines += _block("Nima qilish kerak?", maslahat(
+                v, havola=fl["havola"], kod=fl["kod"], pul=bool(r["kind"]) or fl["pul"], bot=fl["bot"], fayl=fl["fayl"]))
+        else:
+            lines += ["", "💡 Notanish odamlar bilan baribir ehtiyot bo‘ling: kod, karta ma’lumoti va pul bermang."]
+    else:
+        lines += ["", "💡 Men faqat boshqa odamlar yozgan xabarlarni tekshiraman. Siz yuborgan havolalar ham ochib ko‘rildi."]
+    det = []
     for l in r.get("links", []):
         res = l.get("result") or {}
         url = l.get("checked_url") or l["url"]
-        whose = " (a link you sent)" if l.get("side") == "you" else ""
-        lines.append("")
         if l.get("ocr_fixed"):
-            lines.append(f"ℹ️ the picture showed <code>{esc(l['url'][:60])}</code> — that domain doesn't exist, "
-                         f"so it was a reading error; I checked the real link instead")
-        lines += link_lines({**res, "url": url}, whose)
-    if r.get("own_only"):
-        lines += ["", "<b>What I read:</b>"] + [f"🧑 you: <i>{esc(m['text'][:140])}</i>" for m in chat["messages"][:8]]
-        return "\n".join(lines + ["", "💡 I only judge messages written by other people. Links you sent were still opened in the sandbox VM."])
-    kind_txt = {"group": "group chat", "saved": "Saved Messages", "dm": "private chat"}[chat["chat_type"]]
-    lines.append(f"\n🤖 highest AI spam score of a message: <code>{bar(r['spam_prob'])}</code> {r['spam_prob']:.0%}  ({kind_txt})")
-    lines += ["", "<b>What I read</b>" + ("" if chat["side_method"] != "unknown" else " (couldn't tell who wrote what)") + ":"]
+            det.append(f"ℹ️ Rasmda <code>{esc(l['url'][:60])}</code> deb ko‘rindi — bunday sayt yo‘q, demak noto‘g‘ri "
+                       f"o‘qilgan; to‘g‘ri havolani tekshirdim")
+        det += link_lines({**res, "url": url}, " (siz yuborgan)" if l.get("side") == "you" else "") + [""]
+    if not r.get("own_only"):
+        det.append(f"🤖 Sun’iy intellekt: eng shubhali xabar {r['spam_prob']:.0%} firibgarlikka o‘xshaydi")
+    det.append("O‘qilgan xabarlar:" + (" (kim yozganini aniqlay olmadim)" if chat["side_method"] == "unknown" else ""))
     for m in chat["messages"][:10]:
-        who = "🧑 you" if m["side"] == "you" else f"👤 {esc(m['sender'])}" if m.get("sender") else "👤 them"
-        lines.append(f"{who}: <i>{esc(m['text'][:140])}</i>")
+        who = "🧑 siz" if m["side"] == "you" else f"👤 {esc(m['sender'])}" if m.get("sender") else "👤 suhbatdosh"
+        det.append(f"{who}: <i>{esc(m['text'][:120])}</i>")
     if len(chat["messages"]) > 10:
-        lines.append(f"… and {len(chat['messages']) - 10} more")
-    lines += ["", "💡 " + (
-        "Don't send money, codes or personal data, don't move to WhatsApp/other apps. Block and report the account." if v == DANGEROUS else
-        "Be careful with strangers: never share codes, card data or send money." if v == SUSPICIOUS else
-        "Nothing suspicious found — but stay careful with people you don't know.")]
+        det.append(f"… yana {len(chat['messages']) - 10} ta")
+    lines += ["", batafsil(det)]
     return "\n".join(lines)
 
 
@@ -548,13 +603,13 @@ ENABLE_OCR = os.environ.get("ENABLE_OCR", "1") != "0"   # off on 512 MB free ser
 
 async def check_screenshot(msg, data: bytes):
     if not ENABLE_OCR:
-        await reply(msg, "🖼 Screenshot checking is switched off on this free server (not enough memory).\n\n"
-                         "Forward me the message itself, or paste its text or link — I'll check that.")
+        await reply(msg, "🖼 Bu serverda skrinshot tekshirish o‘chirilgan.\n\n"
+                         "Xabarning o‘zini forward qiling yoki matnini/havolasini yozing — tekshiraman.")
         return
     if not await asyncio.to_thread(SANDBOX.available):
-        await reply(msg, "⚠️ Sandbox VM is offline, so I won't open this picture. Admin: run sandbox/vm/start_vm.sh")
+        await reply(msg, "⚠️ Tekshirish xizmati hozir ishlamayapti. Birozdan so‘ng qayta yuboring.")
         return
-    wait = await reply(msg, "🔎 reading the screenshot inside the sandbox VM…")
+    wait = await reply(msg, "🔎 Skrinshotni o‘qiyapman…")
     debug_dir = os.environ.get("DEBUG_SAVE_DIR")   # optional: keep received screenshots locally to debug OCR
     if debug_dir:
         try:
@@ -570,20 +625,20 @@ async def check_screenshot(msg, data: bytes):
     except Exception as e:
         ocr = {"error": type(e).__name__}
     if "error" in ocr:
-        await edit(wait, f"❗ Could not read this picture ({esc(str(ocr['error'])[:80])}). Please send it again.")
+        await edit(wait, "❗ Bu rasmni o‘qiy olmadim. Iltimos, qaytadan yuboring.")
         return
     chat = parse_chat(ocr)
     contact = (chat.get("contact") or "").translate(LOOKALIKE).lower().strip()
     reports = [m for m in chat["messages"] if is_bot_report(m["text"])]
     if contact in BOT_NAMES or (reports and len(reports) * 2 >= len([m for m in chat["messages"] if m["side"] == "them"])):
-        await edit(wait, "🙂 This is a screenshot of <b>our own chat</b> — the text in it is my earlier report, not a message "
-                         "from a scammer.\n\nTo check something, send me a screenshot of the <b>other</b> chat, or forward "
-                         "the suspicious message / file / link directly.")
+        await edit(wait, "🙂 Bu <b>ikkimizning chatimiz</b> skrinshoti — undagi matn mening avvalgi javobim, firibgar xabari emas.\n\n"
+                         "Tekshirish uchun <b>boshqa</b> suhbatning skrinshotini yuboring yoki shubhali xabar/fayl/havolani "
+                         "to‘g‘ridan-to‘g‘ri forward qiling.")
         return
     urls = chat_urls(chat)
     links = []
     if urls:
-        await edit(wait, f"🧪 found {len(urls)} link(s) in the screenshot — opening them inside the sandbox VM…")
+        await edit(wait, f"🧪 Skrinshotda {len(urls)} ta havola topdim — ularni xavfsiz joyda ochib tekshiryapman…")
         links = await vm_check_links(urls, from_ocr=True)
         for l in links:                       # use the corrected link everywhere if OCR misread it
             if l.get("ocr_fixed"):
@@ -603,13 +658,13 @@ async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     msg = update.effective_message
     photo = msg.photo[-1]                       # largest resolution Telegram offers
     if photo.file_size and photo.file_size > MAX_IMAGE:
-        await reply(msg, "⚠️ This picture is too large. Please send a normal screenshot.")
+        await reply(msg, "⚠️ Rasm juda katta. Oddiy skrinshot yuboring.")
         return
     try:
         f = await with_retry(lambda: photo.get_file(read_timeout=60))
         data = bytes(await with_retry(lambda: f.download_as_bytearray(read_timeout=120, connect_timeout=30)))
     except NetworkError:
-        await reply(msg, "⚠️ Telegram was too slow sending me the picture. Please send it again.")
+        await reply(msg, "⚠️ Telegram rasmni juda sekin yubordi. Iltimos, qaytadan yuboring.")
         return
     await check_screenshot(msg, data)
     if message_text(msg):                       # caption, e.g. "is this a scam?" — check links in it too
@@ -623,11 +678,11 @@ async def report(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     target = msg.reply_to_message
     label = (ctx.args[0].lower() if ctx.args else "")
     if not target or label not in ("spam", "ham", "scam", "safe"):
-        await msg.reply_text("Reply to a message with  /report spam  or  /report ham")
+        await msg.reply_text("Xabarga javob (reply) qilib yozing:  /report spam  (firibgarlik) yoki  /report ham  (oddiy xabar)")
         return
     text = message_text(target)
     if not text:
-        await msg.reply_text("That message has no text.")
+        await msg.reply_text("Bu xabarda matn yo‘q.")
         return
     REPORTS.parent.mkdir(parents=True, exist_ok=True)
     new = not REPORTS.exists()
@@ -637,7 +692,7 @@ async def report(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             w.writerow(["text", "label", "source", "collected_by", "date"])
         w.writerow([text, "spam" if label in ("spam", "scam") else "ham", "telegram_bot_report",
                     f"user{update.effective_user.id % 100000}", dt.date.today().isoformat()])
-    await msg.reply_text("🙏 Thanks! Saved to our dataset — it will be used in the next training run.")
+    await msg.reply_text("🙏 Rahmat! Saqlandi — keyingi o‘qitishda sun’iy intellektni yaxshilash uchun ishlatiladi.")
 
 
 async def on_error(update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -647,11 +702,11 @@ async def on_error(update, ctx: ContextTypes.DEFAULT_TYPE):
     if update.business_message or update.edited_business_message or update.effective_message.business_connection_id:
         return                                            # errors from chat monitoring are never shown in the chat
     if isinstance(ctx.error, TimedOut):
-        text = "⏳ Telegram took too long to respond. Please forward the message again."
+        text = "⏳ Telegram uzoq javob bermadi. Iltimos, xabarni qaytadan yuboring."
     elif isinstance(ctx.error, NetworkError):
-        text = "📡 Connection problem between me and Telegram. Please forward the message again in a moment."
+        text = "📡 Telegram bilan aloqada muammo. Birozdan so‘ng qaytadan yuboring."
     else:
-        text = "😕 Something went wrong while checking this. Please try again."
+        text = "😕 Tekshirishda xatolik yuz berdi. Iltimos, qaytadan urinib ko‘ring."
     try:
         await with_retry(lambda: update.effective_message.reply_text(text))
     except Exception:
@@ -687,10 +742,10 @@ def main():
         me = await application.bot.get_me()
         BOT_NAMES.update({(me.first_name or "").lower(), (me.username or "").lower(), "@" + (me.username or "").lower()})
         await application.bot.set_my_commands([
-            ("start", "how to use the bot"),
-            ("about", "how it works + model accuracy"),
-            ("report", "reply to a message: /report spam or /report ham"),
-            ("protection", "status of chat protection (Chat Automation)"),
+            ("start", "botdan qanday foydalanish"),
+            ("about", "bot qanday ishlaydi"),
+            ("report", "xabarga javob qilib: /report spam yoki /report ham"),
+            ("protection", "chatlar himoyasi holati"),
         ])
 
     app = (Application.builder().token(token).concurrent_updates(True).post_init(post_init)

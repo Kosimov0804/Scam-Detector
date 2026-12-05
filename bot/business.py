@@ -92,16 +92,16 @@ async def _connection(bot, conn_id: str) -> dict | None:
 async def on_connection(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     c = _store(update.business_connection)
     if c["enabled"]:
-        text = ("🛡 <b>Chat protection is ON.</b>\n\nI now check messages that <b>other people</b> send you in your "
-                "private chats: texts, links (opened in my sandbox VM), files and pictures.\n\n"
-                "• I never write in your chats — alerts appear <b>only here</b>, visible only to you.\n"
-                "• Safe messages: you hear nothing from me. Files (not pictures) are always checked and you get the result.\n"
-                "• Your own messages are never judged.")
+        text = ("🛡 <b>Chatlar himoyasi YOQILDI.</b>\n\nEndi shaxsiy chatlaringizda <b>boshqa odamlar</b> yuborgan "
+                "xabarlarni tekshiraman: matn, havola va fayllarni.\n\n"
+                "• Men chatlaringizga hech narsa yozmayman — ogohlantirishlar <b>faqat shu yerda</b>, faqat sizga keladi.\n"
+                "• Xabar xavfsiz bo‘lsa — sizni bezovta qilmayman. Fayllar (rasmlardan tashqari) doim tekshiriladi va natijasini yuboraman.\n"
+                "• Sizning o‘z xabarlaringiz tekshirilmaydi.")
         if not c["can_delete"]:
-            text += ("\n\nℹ️ To let me delete scam messages when you press 🗑, allow "
-                     "<i>“Delete received messages”</i> in Telegram Business → Chatbots → this bot.")
+            text += ("\n\nℹ️ 🗑 tugmasi bilan firibgar xabarlarni o‘chirishim uchun Telegram Business → Chat-botlar → "
+                     "shu bot sozlamalarida <i>«Qabul qilingan xabarlarni o‘chirish»</i>ga ruxsat bering.")
     else:
-        text = "⏸ <b>Chat protection is OFF</b> (the bot was disconnected from your chats)."
+        text = "⏸ <b>Chatlar himoyasi O‘CHIRILDI</b> (bot chatlaringizdan uzildi)."
     await ctx.bot.send_message(c["user_chat_id"], text, parse_mode=ParseMode.HTML)
 
 
@@ -168,7 +168,7 @@ async def on_business_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 raise_to(v)
                 reasons += [f["finding"] for f in res.get("findings", []) if f.get("score", 0) >= 3][:2]
             link_checked = True
-            vm_lines += core.link_lines(res)
+            vm_lines += core.link_lines(res) + [""]
 
     # (2) every file except pictures is checked in the VM, and you ALWAYS get the result
     if msg.document and not _is_image_document(msg.document):
@@ -190,10 +190,12 @@ async def on_business_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         raise_to(fv)
         found = "; ".join(x["finding"] for x in fr.get("findings", []) if x.get("score", 0) > 0)[:220]
         icon = {SAFE: "✅", SUSPICIOUS: "⚠️", DANGEROUS: "⛔"}[fv]
-        status = {SAFE: "no threats found" if raw == "LOW_RISK" else "could not look inside (over 20 MB)",
-                  SUSPICIOUS: "suspicious", DANGEROUS: "DANGEROUS — don't open it"}[fv]
-        file_line = f"📎 {icon} <code>{core.esc(name)}</code> checked in the sandbox VM: <b>{status}</b>" + \
-                    (f"\n   {core.esc(found)}" if found else "")
+        status = {SAFE: "xavf topilmadi" if raw == "LOW_RISK" else "ichini ko‘ra olmadim (fayl 20 MB dan katta)",
+                  SUSPICIOUS: "shubhali", DANGEROUS: "XAVFLI — ochmang!"}[fv]
+        file_line = f"📎 {icon} <code>{core.esc(name)}</code> — <b>{status}</b>"
+        file_reasons = [x["finding"] for x in fr.get("findings", []) if x.get("score", 0) > 0]
+        if fv != SAFE:
+            reasons += file_reasons
     # pictures (photos / image files) are not checked
 
     # conversation patterns over the recent history of THIS chat
@@ -205,7 +207,7 @@ async def on_business_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         raise_to(DANGEROUS if pscore >= 6 else SUSPICIOUS)
         reasons += [f["finding"] for f in pf]
         if kind:
-            reasons.insert(0, core.SCAM_EXPLAIN[kind])
+            reasons.insert(0, "UZ:" + core.FIRIBGARLIK_TURI[kind])
         PATTERN_ALERTED.add((key, kind))
 
     if verdict == SAFE and not file_line and not link_checked:
@@ -218,23 +220,28 @@ async def on_business_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 def _card_text(contact_html: str, events: list[dict]) -> str:
     worst = max(events, key=lambda e: RANK.get(e["verdict"], 0))["verdict"]
-    head = {DANGEROUS: "⛔ <b>Likely SCAM</b>", SUSPICIOUS: "⚠️ <b>Suspicious</b>", SAFE: "🔎 <b>Checked — no threats found</b>"}[worst]
+    head = {DANGEROUS: "⛔ <b>FIRIBGARLIK!</b>", SUSPICIOUS: "⚠️ <b>Shubhali xabar</b>",
+            SAFE: "🔎 <b>Tekshirildi — xavf topilmadi</b>"}[worst]
     flagged = [e for e in events if e["verdict"] != SAFE]
-    lines = [f"🛡 {head} — your chat with <b>{contact_html}</b>"]
+    lines = [f"🛡 {head}", f"👤 Kimdan: <b>{contact_html}</b>"]
     if len(events) > 1:
-        lines.append(f"<i>{len(events)} events in this chat (newest first) — this card updates instead of new messages</i>")
+        lines.append(f"<i>Bu chatda {len(events)} ta holat (eng yangisi tepada) — yangi xabar yubormay, shu xabarni yangilayman</i>")
     last = events[-1]
     lines += ["", f"🕒 {last['time']:%H:%M}" + (f"  💬 <i>{core.esc(last['text'][:280])}</i>" if last["text"] else "")]
     if last["file"]:
         lines.append(last["file"])
     if last["reasons"] and last["verdict"] != SAFE:
-        lines += ["<b>Why:</b>"] + [f"• {core.esc(r)}" for r in last["reasons"][:8]]
-    lines += last["vm"]
-    for e in reversed(events[:-1][-4:]):  # earlier events: one line each
-        icon = {DANGEROUS: "⛔", SUSPICIOUS: "⚠️", SAFE: "✅"}[e["verdict"]]
-        lines.append(f"\n{icon} {e['time']:%H:%M} <i>{core.esc((e['text'] or (e['file'] or '[file]'))[:90])}</i>")
+        lines += ["", "<b>Nega?</b>"] + [f"• {core.esc(r)}" for r in core.sodda_list(last["reasons"], limit=6)]
     if flagged:
-        lines += ["", "💡 Don't open links or files from these messages, don't share codes or card data, don't send money."]
+        f = core.uz_flags([r for e in flagged for r in e["reasons"]])
+        steps = core.maslahat(worst, havola=f["havola"], fayl=f["fayl"] or bool(last["file"]), kod=f["kod"], bot=f["bot"],
+                              pul=f["pul"])
+        lines += ["", "<b>Nima qilish kerak?</b>"] + [f"• {core.esc(x)}" for x in steps]
+    det = list(last["vm"])
+    for e in reversed(events[:-1][-4:]):  # earlier events: one line each
+        det.append(f"{core.BELGI.get(e['verdict'], '')} {e['time']:%H:%M} <i>{core.esc((e['text'] or '[fayl]')[:90])}</i>")
+    if det:
+        lines += ["", core.batafsil(det)]
     return "\n".join(lines)[:4000]
 
 
@@ -256,11 +263,11 @@ async def _card(ctx, conn, msg, contact, event):
     buttons = []
     if flagged and conn["can_delete"]:
         n = len(flagged)
-        buttons.append([InlineKeyboardButton(f"🗑 Delete {'this message' if n == 1 else f'these {n} messages'}",
+        buttons.append([InlineKeyboardButton(f"🗑 {'Xabarni' if n == 1 else f'{n} ta xabarni'} o‘chirish",
                                              callback_data=f"bz:del:{card['aid']}")])
     if flagged:
-        buttons.append([InlineKeyboardButton("✅ It's safe", callback_data=f"bz:ok:{card['aid']}"),
-                        InlineKeyboardButton("🚩 It's a scam", callback_data=f"bz:spam:{card['aid']}")])
+        buttons.append([InlineKeyboardButton("✅ Xavfsiz", callback_data=f"bz:ok:{card['aid']}"),
+                        InlineKeyboardButton("🚩 Firibgarlik", callback_data=f"bz:spam:{card['aid']}")])
     text = _card_text(who, card["events"])
     markup = InlineKeyboardMarkup(buttons) if buttons else None
     if card["message_id"]:
@@ -299,22 +306,22 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     _, action, aid = q.data.split(":", 2)
     item = PENDING.get(aid)
     if not item or q.from_user.id != item["owner"]:
-        await q.answer("This alert expired (the bot was restarted).", show_alert=False)
+        await q.answer("Bu ogohlantirish eskirgan (bot qayta ishga tushgan).", show_alert=False)
         return
     note = ""
     if action == "del":
         try:
             await ctx.bot.delete_business_messages(item["conn_id"], item["message_ids"])
-            note = "🗑 Deleted from your chat."
+            note = "🗑 Chatingizdan o‘chirildi."
             _save_label(item, "spam")
         except TelegramError as e:
-            note = f"Couldn't delete it ({e.message}). Check the bot's rights in Telegram Business → Chatbots."
+            note = "O‘chira olmadim. Telegram Business → Chat-botlar → shu botga «xabarlarni o‘chirish» ruxsatini bering."
     elif action == "ok":
         _save_label(item, "ham")
-        note = "✅ Marked as safe — thanks, it's saved to improve the model."
+        note = "✅ Xavfsiz deb belgilandi — rahmat, bu sun’iy intellektni yaxshilashga yordam beradi."
     elif action == "spam":
         _save_label(item, "spam")
-        note = "🚩 Marked as scam — thanks, it's saved to improve the model."
+        note = "🚩 Firibgarlik deb belgilandi — rahmat, bu sun’iy intellektni yaxshilashga yordam beradi."
     await q.answer()
     try:
         await q.edit_message_text(q.message.text_html + f"\n\n<b>{note}</b>", parse_mode=ParseMode.HTML,
@@ -326,14 +333,13 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def watch_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     mine = [c for c in CONNECTIONS.values() if c["user_id"] == update.effective_user.id]
     if not mine:
-        text = ("🛡 Chat protection is not connected.\n\nTo turn it on: Telegram → Settings → Telegram Business → "
-                "Chatbots → add this bot and choose which chats it may access.")
+        text = ("🛡 Chatlar himoyasi ulanmagan.\n\nYoqish uchun: Telegram → Sozlamalar → Telegram Business → "
+                "Chat-botlar → shu botni qo‘shing va qaysi chatlarni ko‘rishi mumkinligini tanlang.")
     else:
         c = mine[-1]
-        text = ("🛡 Chat protection is " + ("<b>ON</b>" if c["enabled"] else "<b>OFF</b>") +
-                f"\n• read messages: {'yes' if c['can_read'] else 'no'}"
-                f"\n• delete scam messages: {'yes' if c['can_delete'] else 'no (enable “Delete received messages”)'}"
-                "\n• I never write in your chats; alerts come only here.")
+        text = ("🛡 Chatlar himoyasi " + ("<b>YOQILGAN</b>" if c["enabled"] else "<b>O‘CHIQ</b>") +
+                f"\n• firibgar xabarlarni o‘chirish: {'mumkin' if c['can_delete'] else 'yo‘q («Qabul qilingan xabarlarni o‘chirish» ruxsatini bering)'}"
+                "\n• Men chatlaringizga yozmayman — ogohlantirishlar faqat shu yerga keladi.")
     await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML)
 
 

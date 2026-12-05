@@ -127,10 +127,14 @@ def inspect_url(url: str, timeout: float = 10.0) -> dict:
     t = TITLE.search(text)
     out["title"] = re.sub(r"\s+", " ", t.group(1)).strip()[:120] if t else ""
     fields = " ".join(FORM_FIELD_RE.findall(text))
+    asked = set()
     for key, (rx, sc, why) in FIELD_PATTERNS.items():
         if rx.search(fields):
+            asked.add(key)
             add(sc, why)
-    if TG_PHISH.search(text) and "telegram.org" not in (last or "") and not (last or "").endswith("t.me"):
+    # a fake Telegram login must actually ASK for phone / code / password — news sites mention "Telegram" + "kirish" too
+    if TG_PHISH.search(text) and asked & {"phone", "code", "password"} \
+            and "telegram.org" not in (last or "") and not (last or "").endswith("t.me"):
         add(3, "imitates a Telegram login / voting page on a non-Telegram site (account takeover scam)")
     if JS_REDIRECT.search(text):
         add(1, "page redirects with JavaScript / meta-refresh")
