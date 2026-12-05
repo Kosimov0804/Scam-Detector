@@ -96,6 +96,22 @@ def _tail_ink(arr: np.ndarray, x0: int, y0: int, x1: int, y1: int, fg: list[int]
 
 
 TILE = os.environ.get("OCR_TILE", "0") == "1"
+DET_SIDE = int(os.environ.get("OCR_DET_SIDE", "0") or 0)
+
+
+def _pad_small_side(a: np.ndarray) -> np.ndarray:
+    """With OCR_DET_SIDE set, the detector scales the SHORTEST side up to that size: a thin 360x60 strip became
+    3840x640 and used 515 MB. Pad short sides with the picture's own background colour instead (bottom/right, so
+    coordinates stay valid) — no stretching, same text, low memory."""
+    if not DET_SIDE:
+        return a
+    h, w = a.shape[:2]
+    if h >= DET_SIDE and w >= DET_SIDE:
+        return a
+    out = np.empty((max(h, DET_SIDE), max(w, DET_SIDE), 3), dtype=a.dtype)
+    out[:] = a[-1, -1]
+    out[:h, :w] = a
+    return out
 
 
 def _strips(h: int, w: int):
@@ -153,7 +169,7 @@ def ocr_image(data: bytes) -> dict:
     del img
     found = []
     for top, bottom, keep_from, keep_to in _strips(arr.shape[0], arr.shape[1]):
-        res = _engine()(arr[top:bottom, :, ::-1].copy())  # engine expects BGR
+        res = _engine()(_pad_small_side(arr[top:bottom, :, ::-1]).copy())  # engine expects BGR
         if res is None or getattr(res, "boxes", None) is None:
             continue
         for box, txt, sc in zip(res.boxes, res.txts, res.scores):

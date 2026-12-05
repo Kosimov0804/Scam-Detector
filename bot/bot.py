@@ -669,8 +669,11 @@ def main():
         def run():
             import io as _io
             from PIL import Image, ImageDraw
-            img = Image.new("RGB", (360, 60), "white")
-            ImageDraw.Draw(img).text((10, 20), "Salom 12:30 self test", fill="black")
+            img = Image.new("RGB", (720, 900), (24, 37, 51))      # chat-like picture (a thin strip is not realistic)
+            d = ImageDraw.Draw(img)
+            for i, t in enumerate(["Salom! Ertaga darsga kelasanmi?", "Privet, kak dela?", "12:30 self test"]):
+                d.rectangle((40, 80 + i * 200, 600, 160 + i * 200), fill=(43, 82, 120))
+                d.text((60, 110 + i * 200), t, fill="white")
             buf = _io.BytesIO(); img.save(buf, "PNG")
             return SANDBOX.analyze_image(buf.getvalue())
         r = await asyncio.to_thread(run)
@@ -680,7 +683,7 @@ def main():
             log.info("OCR self-test OK (%d lines read)", len(r.get("lines", [])))
 
     async def post_init(application):
-        application.create_task(ocr_self_test())
+        application.bot_data["ocr_test"] = asyncio.get_running_loop().create_task(ocr_self_test())
         me = await application.bot.get_me()
         BOT_NAMES.update({(me.first_name or "").lower(), (me.username or "").lower(), "@" + (me.username or "").lower()})
         await application.bot.set_my_commands([
