@@ -5,7 +5,7 @@ FROM python:3.12-slim
 
 ARG WITH_OCR=1
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    SANDBOX_MODE=process ENABLE_OCR=0 SANDBOX_MEM_MB=250
+    SANDBOX_MODE=process ENABLE_OCR=0 SANDBOX_MEM_MB=250 OCR_MODEL_DIR=/app/ocr_models
 
 WORKDIR /app
 RUN useradd --create-home --uid 1000 app
@@ -20,8 +20,10 @@ COPY sandbox/client.py sandbox/client.py
 COPY sandbox/analyzer/ sandbox/analyzer/
 COPY models/ models/
 
-# OCR models are downloaded once at build time (the running service may have a read-only filesystem)
-RUN if [ "$WITH_OCR" = "1" ]; then python -c "import sys; sys.path.insert(0, 'sandbox/analyzer'); import image_ocr; image_ocr._engine()"; fi \
+# OCR models are downloaded at build time by reading a test picture: RapidOCR loads models lazily, so merely
+# creating the engine downloads nothing (that left the image without models -> PermissionError at run time).
+RUN if [ "$WITH_OCR" = "1" ]; then python -c "import sys; sys.path.insert(0, 'sandbox/analyzer'); import image_ocr; \
+      n = image_ocr.warmup(); print('OCR warm-up read', n, 'lines'); import os; print(sorted(os.listdir('/app/ocr_models')))"; fi \
  && mkdir -p data/collected && chown -R app:app /app
 
 USER app

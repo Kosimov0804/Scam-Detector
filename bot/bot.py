@@ -663,7 +663,24 @@ def main():
     if not token:
         sys.exit("Set TELEGRAM_BOT_TOKEN in .env (get one from @BotFather)")
     log.info("sandbox mode=%s available=%s", SANDBOX.mode, SANDBOX.available())
+    async def ocr_self_test():
+        if not ENABLE_OCR:
+            return
+        def run():
+            import io as _io
+            from PIL import Image, ImageDraw
+            img = Image.new("RGB", (360, 60), "white")
+            ImageDraw.Draw(img).text((10, 20), "Salom 12:30 self test", fill="black")
+            buf = _io.BytesIO(); img.save(buf, "PNG")
+            return SANDBOX.analyze_image(buf.getvalue())
+        r = await asyncio.to_thread(run)
+        if "error" in r:
+            log.error("OCR self-test FAILED: %s", r["error"])
+        else:
+            log.info("OCR self-test OK (%d lines read)", len(r.get("lines", [])))
+
     async def post_init(application):
+        application.create_task(ocr_self_test())
         me = await application.bot.get_me()
         BOT_NAMES.update({(me.first_name or "").lower(), (me.username or "").lower(), "@" + (me.username or "").lower()})
         await application.bot.set_my_commands([

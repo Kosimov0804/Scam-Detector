@@ -82,6 +82,8 @@ def _run_process(kind: str, data: bytes, *args, timeout=150) -> dict:
     if killed["why"]:
         return {"error": f"analysis stopped: it {killed['why']}"}
     if p.returncode != 0:
+        import logging
+        logging.getLogger("sandbox").warning("analysis '%s' failed:\n%s", kind, err.decode(errors="replace")[-2500:])
         tail = err.decode(errors="replace").strip().splitlines()[-1:] or ["killed"]
         return {"error": f"analysis process failed ({tail[0][:120]})"}
     try:

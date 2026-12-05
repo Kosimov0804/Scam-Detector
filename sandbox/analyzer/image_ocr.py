@@ -43,6 +43,8 @@ def _engine():
             params["Det.limit_side_len"] = int(os.environ["OCR_DET_SIDE"])
         if "OCR_MAX_SIDE" in os.environ:
             params["Global.max_side_len"] = MAX_SIDE
+        if os.environ.get("OCR_MODEL_DIR"):          # models in a folder the app owns (Docker: /app/ocr_models)
+            params["Global.model_root_dir"] = os.environ["OCR_MODEL_DIR"]
         _ENGINE = RapidOCR(params=params)
     return _ENGINE
 
@@ -114,6 +116,20 @@ def _strips(h: int, w: int):
         if bottom >= h:
             break
         top += step
+
+
+def warmup() -> int:
+    """Run one real OCR on a small generated picture. RapidOCR loads (and on first use DOWNLOADS) its detector,
+    classifier and recogniser models lazily, only when text is actually read — creating the engine is not enough.
+    Called at Docker build time so the image already contains every model. Returns the number of lines read."""
+    from PIL import ImageDraw
+    img = Image.new("RGB", (360, 90), (255, 255, 255))
+    d = ImageDraw.Draw(img)
+    d.text((10, 15), "Salom 12:30 test", fill=(0, 0, 0))
+    d.text((10, 50), "Privet OCR warmup", fill=(0, 0, 0))
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return len(ocr_image(buf.getvalue())["lines"])
 
 
 def ocr_image(data: bytes) -> dict:
