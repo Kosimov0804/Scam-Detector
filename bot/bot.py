@@ -36,9 +36,10 @@ from client import SandboxClient  # noqa: E402
 import business  # noqa: E402  (bot/business.py)
 from src.chat_screenshot import chat_findings  # noqa: E402,F401  (used by business.py)
 from src.uz import BELGI, FIRIBGARLIK_TURI, SARLAVHA, XAVFSIZ_MASLAHAT, maslahat, sodda, sodda_list  # noqa: E402
-from src.uz import _flags as uz_flags  # noqa: E402
+from src.uz import _flags as uz_flags, chek_javobi  # noqa: E402
+from src.receipt import check_receipt, without_receipt  # noqa: E402
 from src.chat_screenshot import (LOOKALIKE, SCAM_EXPLAIN, add_link_checks, analyze_chat, chat_urls,  # noqa: E402
-                                 is_bot_report, ocr_fixed_url, parse_chat)
+                                 is_bot_chat_header, is_bot_report, ocr_fixed_url, parse_chat)
 from src.predictor import _release_memory as release_memory  # noqa: E402
 from src.predictor import (ASK_RE, CODE_ASK_RE, DANGEROUS, ORDER, SAFE, SUSPICIOUS, Predictor,  # noqa: E402
                            government_site, telegram_link)
@@ -375,7 +376,8 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "• <b>shubhali xabarni</b> — forward qiling yoki matnini yozing;\n"
         "• <b>faylni</b> (.apk, .exe, .zip, .pdf …) — uni xavfsiz joyda ochib tekshiraman;\n"
         "• <b>havolani</b> — saytni xavfsiz joyda ochib ko‘raman;\n"
-        "• <b>chat skrinshotini</b> — suhbatdosh firibgarmi, aytaman.\n\n"
+        "• <b>chat skrinshotini</b> — suhbatdosh firibgarmi, aytaman;\n"
+        "• <b>to‘lov chekini</b> (Click, Payme …) — soxtalik belgilarini qidiraman.\n\n"
         "🛡 <b>Barcha chatlaringizni himoya qilish:</b> Sozlamalar → Telegram Business → Chat-botlar → meni qo‘shing. "
         "Kimdir sizga firibgarlik xabari yuborsa, shu yerda ogohlantiraman (buni faqat siz ko‘rasiz).\n\n"
         "ℹ️ /about — bot qanday ishlaydi", parse_mode=ParseMode.HTML)
@@ -598,6 +600,22 @@ def render_chat_result(r: dict) -> str:
     return "\n".join(lines)
 
 
+def sent_time(msg) -> dt.datetime:
+    """When the picture was first sent: for a forwarded message the time of the original one."""
+    origin = getattr(msg, "forward_origin", None)
+    return min(d for d in (msg.date, getattr(origin, "date", None)) if d)
+
+
+def render_screenshot(r: dict, receipt: dict | None) -> str:
+    """A screenshot may be a chat, a payment receipt, or a chat with a receipt in it."""
+    if not receipt:
+        return render_chat_result(r)
+    chat_bad = r["verdict"] != SAFE
+    if receipt["verdict"] == "NO_SIGNS":
+        return render_chat_result(r) if chat_bad else chek_javobi(receipt)
+    return chek_javobi(receipt) + ("\n\n" + render_chat_result(r) if chat_bad else "")
+
+
 ENABLE_OCR = os.environ.get("ENABLE_OCR", "1") != "0"   # off on 512 MB free servers (OCR needs ~500 MB)
 
 
@@ -627,10 +645,11 @@ async def check_screenshot(msg, data: bytes):
     if "error" in ocr:
         await edit(wait, "❗ Bu rasmni o‘qiy olmadim. Iltimos, qaytadan yuboring.")
         return
-    chat = parse_chat(ocr)
+    receipt = check_receipt(ocr, sent_time(msg))
+    chat = parse_chat(without_receipt(ocr, receipt) if receipt else ocr)
     contact = (chat.get("contact") or "").translate(LOOKALIKE).lower().strip()
     reports = [m for m in chat["messages"] if is_bot_report(m["text"])]
-    if contact in BOT_NAMES or (reports and len(reports) * 2 >= len([m for m in chat["messages"] if m["side"] == "them"])):
+    if contact in BOT_NAMES or is_bot_chat_header(ocr, BOT_NAMES) or (reports and len(reports) * 2 >= len([m for m in chat["messages"] if m["side"] == "them"])):
         await edit(wait, "🙂 Bu <b>ikkimizning chatimiz</b> skrinshoti — undagi matn mening avvalgi javobim, firibgar xabari emas.\n\n"
                          "Tekshirish uchun <b>boshqa</b> suhbatning skrinshotini yuboring yoki shubhali xabar/fayl/havolani "
                          "to‘g‘ridan-to‘g‘ri forward qiling.")
@@ -650,8 +669,9 @@ async def check_screenshot(msg, data: bytes):
             (pathlib.Path(debug_dir) / f"{stamp}.ocr.json").write_text(json.dumps(ocr, ensure_ascii=False))
         except OSError:
             pass
-    log.info("screenshot verdict=%s score=%d msgs=%d sides=%s", r["verdict"], r["score"], len(r["chat"]["messages"]), r["chat"]["side_method"])
-    await edit(wait, render_chat_result(r))
+    log.info("screenshot verdict=%s score=%d msgs=%d sides=%s receipt=%s", r["verdict"], r["score"], len(r["chat"]["messages"]),
+             r["chat"]["side_method"], receipt and receipt["verdict"])
+    await edit(wait, render_screenshot(r, receipt))
 
 
 async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):

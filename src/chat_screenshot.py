@@ -82,6 +82,7 @@ def _ticked_times(times: list[dict]) -> set[int]:
 
 
 def parse_chat(ocr: dict) -> dict:
+    ocr = drop_manage_bar(ocr)
     W, H = ocr["width"], ocr["height"]
     lines = sorted(ocr["lines"], key=lambda l: (l["box"][1], l["box"][0]))
 
@@ -320,7 +321,37 @@ MSG_FLAG = 0.90          # a single OCR'd message must be very clearly spam to c
 # text of this bot's own reports (a screenshot of a previous answer must not be judged again)
 REPORT_RE = re.compile(r"(?i)(red flags:|sandbox vm opened|sandbox verdict|what i read|ai spam score|risk score|"
                        r"likely scam|stop replying|no scam signs|scam bots steal|these are your own messages|"
-                       r"phishing score|checked: file name|analysed in: virtual machine)")
+                       r"phishing score|checked: file name|analysed in: virtual machine|"
+                       # the Uzbek replies (src/uz.py); A = any apostrophe
+                       r"firibgarlik belgilari\b|firibgarlikka oA?xshaydi|notanish odamlar bilan baribir ehtiyot|"
+                       r"javob yozishni toA?xtating|shubhali suhbat\W+ehtiyot|xavfli\W+bu firibgarlik|ehtiyot boA?ling\W+shubhali|"
+                       r"soxta chek!|rasmning oA?zi pul tushganini|skrinshotni oA?qiyapman|xavfsiz muhitda ochib koA?rildi)"
+                       .replace("A?", "['`´ʻʼ‘’]?"))
+
+# Telegram shows this bar above EVERY chat the bot protects: "<bot name>  /  bot manages this chat  [Stop]"
+MANAGE_RE = re.compile(r"(?i)^\W*(?:bot manages this chat|бот управляет этим чатом|bot (?:bu|ushbu) chatni boshqar\w+)\W*$")
+
+
+def drop_manage_bar(ocr: dict) -> dict:
+    """Remove Telegram's "bot manages this chat" bar: it is not a message (our own bot's name looks like spam to the model)."""
+    bar = next((l["box"] for l in ocr["lines"] if MANAGE_RE.match(l["text"])), None)
+    if not bar:
+        return ocr
+    h = bar[3] - bar[1]
+    return {**ocr, "lines": [l for l in ocr["lines"] if not (bar[1] - 1.6 * h <= (l["box"][1] + l["box"][3]) / 2 <= bar[3])]}
+
+
+def is_bot_chat_header(ocr: dict, names: set[str]) -> bool:
+    """The chat header shows our bot's name with "bot" / "App" under it (the "manages this chat" bar does not count)."""
+    ls = drop_manage_bar(ocr)["lines"]
+    for l in ls:
+        if l["text"].translate(LOOKALIKE).lower().strip() in names:
+            x1, _, x2, y2 = l["box"]
+            h = l["box"][3] - l["box"][1]
+            if any(re.match(r"(?i)^\W*(?:app|bot|бот|ilova)\W*$", o["text"]) and abs(o["box"][0] - x1) < h
+                   and 0 <= (o["box"][1] + o["box"][3]) / 2 - y2 < 1.2 * h for o in ls):
+                return True
+    return False
 
 
 def is_bot_report(text: str) -> bool:

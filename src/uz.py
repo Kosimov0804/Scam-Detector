@@ -44,6 +44,51 @@ def maslahat(verdict: str, *, havola=False, fayl=False, kod=False, bot=False, pu
     return out
 
 
+# ----------------------------------------------------------------------------- payment receipts (src/receipt.py)
+OYLAR = ("yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust", "sentabr", "oktabr", "noyabr", "dekabr")
+
+
+def _sana(d, vaqt=True) -> str:
+    return f"{d.year}-yil {d.day}-{OYLAR[d.month - 1]}" + (f", soat {d:%H:%M}" if vaqt else "")
+
+
+def _som(n: int) -> str:
+    return f"{n:,}".replace(",", " ") + " so‘m"
+
+
+def chek_javobi(c: dict) -> str:
+    """Reply for a payment receipt. A picture never proves that money arrived, so there is no "real receipt" answer."""
+    title = {"DANGEROUS": "⛔ <b>SOXTA CHEK! Bu to‘lovga ishonmang</b>",
+             "SUSPICIOUS": "⚠️ <b>Shubhali chek — ishonishga shoshilmang!</b>",
+             "NO_SIGNS": "🧾 <b>Bu to‘lov cheki. Rasmning o‘zi pul tushganini isbotlamaydi</b>"}[c["verdict"]]
+    lines = [title, "", f"💰 Summa: <b>{_som(c['amount'])}</b>"]
+    if c["date"]:
+        lines.append(f"📅 Chekdagi sana: <b>{_sana(c['date'], c['has_time'])}</b>")
+        lines.append(f"🕐 Rasm yuborilgan vaqt: <b>{_sana(c['sent'])}</b>")
+    why = []
+    for p in c["problems"]:
+        if p["kind"] == "future":
+            why.append("Chekdagi vaqt hali kelmagan. Kelajakda qilingan to‘lov bo‘lmaydi — chek o‘zgartirilgan."
+                       if c["verdict"] == "DANGEROUS" else
+                       "Chekdagi vaqt rasm yuborilgan vaqtdan keyin. Haqiqiy chekda bunday bo‘lmasligi kerak.")
+        elif p["kind"] == "no_such_date":
+            why.append("Chekdagi sana kalendarda yo‘q.")
+        elif p["kind"] == "fee":
+            why.append(f"Komissiya noto‘g‘ri hisoblangan: {p['pct']:g}% — bu {_som(p['expected'])}, chekda esa {_som(p['fee'])}.")
+    if why:
+        lines += ["", "<b>Nega?</b>"] + [f"• {w}" for w in why]
+    else:
+        lines += ["", "Sana va hisobda xato topmadim. Lekin yaxshi yasalgan soxta chekda ham xato bo‘lmaydi."]
+        if c["date"] and (c["sent"].date() - c["date"].date()).days >= 1:
+            lines.append(f"⚠️ Chek {(c['sent'].date() - c['date'].date()).days} kun oldingi. Eski chekni qayta yuborgan bo‘lishlari mumkin.")
+    lines += ["", "<b>Nima qilish kerak?</b>",
+              "• Pul tushganini faqat <b>o‘z bank ilovangizda</b> tekshiring (balans va o‘tkazmalar tarixi).",
+              "• Pul tushmaguncha tovar, xizmat yoki qaytim bermang."]
+    if why:
+        lines.append("• «Adashib yubordim, qaytaring» desa — pul qaytarmang, avval balansni tekshiring.")
+    return "\n".join(lines)
+
+
 def _flags(reasons_en: list[str]) -> dict:
     """Which concrete advice applies, from the English reasons (precise phrases, not single words)."""
     t = " ".join(reasons_en).lower()
